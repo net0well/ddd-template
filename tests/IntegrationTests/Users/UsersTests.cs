@@ -16,7 +16,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
     {
         // Act
         HttpResponseMessage response = await HttpClient.PostAsJsonAsync(
-            "users/register",
+            "api/v1/users/register",
             new { email = UniqueEmail(), firstName = "Test", lastName = "User", password = Password }, TestContext.Current.CancellationToken);
 
         // Assert
@@ -33,7 +33,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
 
         // Act
         HttpResponseMessage response = await HttpClient.PostAsJsonAsync(
-            "users/register",
+            "api/v1/users/register",
             new { email = email.ToUpperInvariant(), firstName = "Test", lastName = "User", password = Password }, TestContext.Current.CancellationToken);
 
         // Assert
@@ -73,7 +73,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
 
         // Act
         HttpResponseMessage response = await HttpClient.PostAsJsonAsync(
-            "users/login",
+            "api/v1/users/login",
             new { email, password = password ?? Password }, TestContext.Current.CancellationToken);
 
         // Assert
@@ -87,7 +87,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
     public async Task Login_Should_ReturnBadRequest_WhenInputIsInvalid(string email, string password)
     {
         // Act
-        HttpResponseMessage response = await HttpClient.PostAsJsonAsync("users/login", new { email, password }, TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await HttpClient.PostAsJsonAsync("api/v1/users/login", new { email, password }, TestContext.Current.CancellationToken);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
@@ -161,7 +161,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
         Authenticate(tokens.AccessToken);
 
         // Act
-        HttpResponseMessage logout = await HttpClient.PostAsync("users/logout", null, TestContext.Current.CancellationToken);
+        HttpResponseMessage logout = await HttpClient.PostAsync("api/v1/users/logout", null, TestContext.Current.CancellationToken);
         HttpResponseMessage refresh = await RefreshAsync(tokens.RefreshToken);
 
         // Assert
@@ -177,7 +177,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
         Authenticate(tokens.AccessToken);
 
         // Act
-        HttpResponseMessage response = await HttpClient.GetAsync($"users/{userId}", TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await HttpClient.GetAsync($"api/v1/users/{userId}", TestContext.Current.CancellationToken);
 
         // Assert
         response.EnsureSuccessStatusCode();
@@ -195,7 +195,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
         Authenticate(tokens.AccessToken);
 
         // Act
-        HttpResponseMessage response = await HttpClient.GetAsync($"users/{otherUserId}", TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await HttpClient.GetAsync($"api/v1/users/{otherUserId}", TestContext.Current.CancellationToken);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Forbidden);
@@ -205,7 +205,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
     public async Task GetUser_Should_ReturnUnauthorized_WhenTokenIsMissing()
     {
         // Act
-        HttpResponseMessage response = await HttpClient.GetAsync($"users/{Guid.NewGuid()}", TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await HttpClient.GetAsync($"api/v1/users/{Guid.NewGuid()}", TestContext.Current.CancellationToken);
 
         // Assert
         response.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
@@ -221,7 +221,7 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
     }
 
     private Task<HttpResponseMessage> RefreshAsync(string refreshToken) =>
-        HttpClient.PostAsJsonAsync("users/refresh-token", new { refreshToken });
+        HttpClient.PostAsJsonAsync("api/v1/users/refresh-token", new { refreshToken });
 
     // Simulates time passing: the rotation happened longer ago than the grace period.
     private async Task MoveRotationBackAsync(string refreshToken, TimeSpan by)

@@ -17,11 +17,11 @@ internal sealed class UnitOfWork(ApplicationDbContext context) : IUnitOfWork, II
         }
         catch (DbUpdateConcurrencyException exception)
         {
-            throw new DataConflictException("The data was changed by another request.", exception);
+            throw new DataConflictException("Os dados foram alterados por outra requisição. Recarregue e tente novamente.", exception);
         }
         catch (DbUpdateException exception) when (exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
-            throw new DataConflictException("The data conflicts with an existing record.", exception);
+            throw new DataConflictException("Os dados conflitam com um registro existente.", exception);
         }
     }
 

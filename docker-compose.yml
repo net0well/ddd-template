@@ -10,10 +10,14 @@ services:
     environment:
       # Inside the compose network the database host is the service name, not localhost.
       - ConnectionStrings__Database=Host=postgres;Port=5432;Database=clean-architecture;Username=postgres;Password=postgres;Include Error Detail=true;GSS Encryption Mode=Disable
+      # Second-level cache and backplane. Leave it empty to cache in memory only.
+      - ConnectionStrings__Cache=redis:6379
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://observability:4317
       - OTEL_EXPORTER_OTLP_PROTOCOL=grpc
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       observability:
         condition: service_started
@@ -33,6 +37,20 @@ services:
       - 5432:5432
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d clean-architecture"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # Cache shared by every instance of the API (FusionCache second level and backplane). The API keeps working
+  # without it, from memory and the database, and reports itself Degraded on /health.
+  redis:
+    image: redis:7.4
+    container_name: redis
+    ports:
+      - 6379:6379
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 10

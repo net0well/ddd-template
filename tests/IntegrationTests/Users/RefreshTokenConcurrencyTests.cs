@@ -37,7 +37,7 @@ public sealed class RefreshTokenConcurrencyTests(IntegrationTestWebAppFactory fa
 
         // Act
         HttpResponseMessage[] responses = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ =>
-            HttpClient.PostAsJsonAsync("users/refresh-token", new { refreshToken = tokens.RefreshToken })));
+            HttpClient.PostAsJsonAsync("api/v1/users/refresh-token", new { refreshToken = tokens.RefreshToken })));
 
         // Assert: the losers lost the race or arrived just after the rotation; both are a 409 that keeps the session
         responses.Count(response => response.StatusCode == HttpStatusCode.OK).ShouldBe(1);

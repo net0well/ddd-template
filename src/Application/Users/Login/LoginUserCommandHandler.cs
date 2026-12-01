@@ -29,13 +29,6 @@ internal sealed class LoginUserCommandHandler(
             return CommandResult.Fail<AccessTokensResponse>(UserErrors.InvalidCredentials);
         }
 
-        if (verification == PasswordVerificationResult.SuccessRehashNeeded)
-        {
-            // Stored with an older format or cost: upgraded now that the plain password is known.
-            User? tracked = await writableUsers.GetByIdAsync(user.Id, cancellationToken);
-            tracked?.ChangePasswordHash(passwordHasher.Hash(command.Password));
-        }
-
         string refreshToken = tokenProvider.GenerateRefreshToken();
 
         refreshTokens.Add(RefreshToken.Issue(
@@ -46,6 +39,38 @@ internal sealed class LoginUserCommandHandler(
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
+        if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+        {
+            await UpgradePasswordHashAsync(user.Id, command.Password, cancellationToken);
+        }
+
         return CommandResult.Ok(new AccessTokensResponse(tokenProvider.Create(user), refreshToken));
+    }
+
+    /// <summary>
+    /// The hash was stored with an older format or cost: upgraded now that the plain password is known. Best effort,
+    /// and saved after the session on purpose: when the same user logs in from several devices at once, the first
+    /// upgrade wins and the others find the user already changed (optimistic concurrency) — their logins must
+    /// succeed all the same.
+    /// </summary>
+    private async Task UpgradePasswordHashAsync(Guid userId, string password, CancellationToken cancellationToken)
+    {
+        User? tracked = await writableUsers.GetByIdAsync(userId, cancellationToken);
+
+        if (tracked is null)
+        {
+            return;
+        }
+
+        tracked.ChangePasswordHash(passwordHasher.Hash(password));
+
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (DataConflictException)
+        {
+            // Upgraded by a concurrent login: nothing left to do.
+        }
     }
 }

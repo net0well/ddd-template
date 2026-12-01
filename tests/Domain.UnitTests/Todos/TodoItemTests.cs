@@ -54,6 +54,19 @@ public sealed class TodoItemTests
     }
 
     [Fact]
+    public void Create_Should_EnforceTheLabelLimits_AsInvariants()
+    {
+        // Act
+        var tooMany = TodoItem.Create(UserId, "Labels", Priority.Low, null, Enumerable.Repeat("label", TodoItem.MaxLabels + 1));
+        var invalid = TodoItem.Create(UserId, "Labels", Priority.Low, null, [" ", new string('a', TodoItem.LabelMaxLength + 1)]);
+
+        // Assert
+        tooMany.Notifications.ShouldBe([TodoItemErrors.TooManyLabels]);
+        invalid.Notifications.ShouldBe([TodoItemErrors.LabelRequired, TodoItemErrors.LabelTooLong], ignoreOrder: true);
+        invalid.DomainEvents.ShouldBeEmpty();
+    }
+
+    [Fact]
     public void Complete_Should_MarkAsCompletedAndRaiseEvent()
     {
         // Arrange

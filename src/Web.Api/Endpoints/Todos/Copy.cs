@@ -12,11 +12,12 @@ internal sealed class Copy : IEndpoint
         app.MapPost("todos/{id:guid}/copy", async (
             Guid id,
             ICommandHandler<CopyTodoCommand, Guid> handler,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             CommandResult<Guid> result = await handler.Handle(new CopyTodoCommand(id), cancellationToken);
 
-            return result.ToHttpResult(StatusCodes.Status201Created);
+            return result.ToCreatedHttpResult(httpContext, GetById.RouteName, copyId => new { id = copyId });
         })
         .WithTags(Tags.Todos)
         .WithIdempotency()

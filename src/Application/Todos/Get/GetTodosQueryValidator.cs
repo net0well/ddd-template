@@ -15,11 +15,11 @@ internal sealed class GetTodosQueryValidator : AbstractValidator<GetTodosQuery>
         RuleFor(q => q.SortColumn)
             .Must(column => Enum.TryParse<TodoItemSortField>(column, ignoreCase: true, out _))
             .When(q => !string.IsNullOrWhiteSpace(q.SortColumn))
-            .WithMessage($"Sort by one of: {string.Join(", ", Enum.GetNames<TodoItemSortField>())}.");
+            .WithMessage($"Ordene por um destes campos: {string.Join(", ", Enum.GetNames<TodoItemSortField>())}.");
         RuleFor(q => q.SortOrder)
             .Must(order => string.Equals(order, "asc", StringComparison.OrdinalIgnoreCase) ||
                            string.Equals(order, "desc", StringComparison.OrdinalIgnoreCase))
             .When(q => !string.IsNullOrWhiteSpace(q.SortOrder))
-            .WithMessage("The sort order must be 'asc' or 'desc'.");
+            .WithMessage("A ordenação deve ser 'asc' ou 'desc'.");
     }
 }

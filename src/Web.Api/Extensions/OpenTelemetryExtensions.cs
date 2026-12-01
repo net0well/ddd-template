@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Application.Abstractions.Diagnostics;
 using Infrastructure.Outbox;
 using Jobs;
 using Npgsql;
@@ -22,16 +23,22 @@ internal static class OpenTelemetryExtensions
             .ConfigureResource(resource => resource.AddService(serviceName))
             .WithTracing(tracing => tracing
                 .SetSampler(new ParentBasedSampler(new DropParentlessClientSpansSampler()))
-                .AddSource(JobsDiagnostics.ActivitySourceName, OutboxDiagnostics.ActivitySourceName)
+                .AddSource(
+                    ApplicationDiagnostics.ActivitySourceName,
+                    JobsDiagnostics.ActivitySourceName,
+                    OutboxDiagnostics.ActivitySourceName)
                 .AddAspNetCoreInstrumentation(options => options.Filter = httpContext =>
                     !httpContext.Request.Path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase) &&
                     !httpContext.Request.Path.StartsWithSegments(jobsDashboardPath, StringComparison.OrdinalIgnoreCase))
                 .AddHttpClientInstrumentation()
-                .AddNpgsql())
+                .AddNpgsql()
+                .AddFusionCacheInstrumentation())
             .WithMetrics(metrics => metrics
+                .AddMeter(ApplicationDiagnostics.MeterName)
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
-                .AddRuntimeInstrumentation());
+                .AddRuntimeInstrumentation()
+                .AddFusionCacheInstrumentation());
 
         // Traces and metrics go to any OTLP backend (Grafana/Tempo, Aspire dashboard, Jaeger…) when
         // OTEL_EXPORTER_OTLP_ENDPOINT is set. Logs are exported by Serilog (see LoggingExtensions).

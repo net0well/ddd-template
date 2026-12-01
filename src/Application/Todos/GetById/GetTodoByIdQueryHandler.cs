@@ -1,5 +1,4 @@
 using Application.Abstractions.Authentication;
-using Application.Abstractions.Caching;
 using Application.Abstractions.Messaging;
 using Domain.Todos;
 using Microsoft.Extensions.Caching.Hybrid;
@@ -17,13 +16,15 @@ internal sealed class GetTodoByIdQueryHandler(
     {
         Guid userId = userContext.UserId;
 
-        TodoResponse? todo = await cache.GetOrCreateWithTraceAsync(
+        // The state and a static factory: no closure is allocated on a cache hit, the common case.
+        TodoResponse? todo = await cache.GetOrCreateAsync(
             TodoCacheKeys.ById(userId, query.TodoItemId),
-            async cancellation =>
+            (todoItems, userId, query.TodoItemId),
+            static async (state, cancellation) =>
             {
-                TodoItem? todoItem = await todoItems.GetByIdAsync(query.TodoItemId, userId, cancellation);
+                TodoItem? todoItem = await state.todoItems.GetByIdAsync(state.TodoItemId, state.userId, cancellation);
 
-                return todoItem is null ? null : ToResponse(todoItem);
+                return todoItem?.ToResponse();
             },
             cancellationToken: cancellationToken);
 
@@ -31,17 +32,4 @@ internal sealed class GetTodoByIdQueryHandler(
             ? CommandResult.Fail<TodoResponse>(TodoItemErrors.NotFound(query.TodoItemId))
             : CommandResult.Ok(todo);
     }
-
-    private static TodoResponse ToResponse(TodoItem todoItem) => new()
-    {
-        Id = todoItem.Id,
-        UserId = todoItem.UserId,
-        Description = todoItem.Description,
-        DueDate = todoItem.DueDate,
-        Labels = [.. todoItem.Labels],
-        Priority = todoItem.Priority,
-        IsCompleted = todoItem.IsCompleted,
-        CreatedAt = todoItem.CreatedOnUtc,
-        CompletedAt = todoItem.CompletedAt
-    };
 }

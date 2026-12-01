@@ -15,13 +15,14 @@ internal sealed class Create : IEndpoint
         app.MapPost("todos", async (
             Request request,
             ICommandHandler<CreateTodoCommand, Guid> handler,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             var command = new CreateTodoCommand(request.Description, request.DueDate, request.Labels ?? [], request.Priority);
 
             CommandResult<Guid> result = await handler.Handle(command, cancellationToken);
 
-            return result.ToHttpResult(StatusCodes.Status201Created);
+            return result.ToCreatedHttpResult(httpContext, GetById.RouteName, id => new { id });
         })
         .WithTags(Tags.Todos)
         .WithIdempotency()

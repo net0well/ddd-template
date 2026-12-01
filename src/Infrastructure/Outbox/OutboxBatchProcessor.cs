@@ -17,9 +17,12 @@ namespace Infrastructure.Outbox;
 /// </summary>
 /// <remarks>
 /// The rows stay locked while the handlers run and are released by the commit, or by the database if the
-/// process dies. Handlers must therefore be quick: slow work belongs in a background job.
+/// process dies. Each handler runs in its own DI scope (its own DbContext), so a handler that fails halfway can
+/// never leak its changes into another handler's save, and it is cancelled after
+/// <see cref="OutboxOptions.HandlerTimeoutInSeconds"/>, so a stuck handler cannot hold the rows forever. Anything a
+/// handler throws, timeouts included, is a failed attempt of that message only: it never aborts the batch.
 /// </remarks>
-internal sealed class OutboxBatchProcessor(
+internal sealed partial class OutboxBatchProcessor(
     ApplicationDbContext context,
     DomainEventSerializer serializer,
     IServiceScopeFactory serviceScopeFactory,
@@ -28,6 +31,19 @@ internal sealed class OutboxBatchProcessor(
     ILogger<OutboxBatchProcessor> logger) : IInjectScoped
 {
     private const int CleanupBatchSize = 5_000;
+
+    // Same predicate as the partial index ix_outbox_messages_pending, ordered by its key. A constant, so the
+    // values ({0}, {1}) always travel as parameters.
+    private const string PendingMessagesSql =
+        "SELECT * FROM " + Schemas.Default + "." + OutboxMessageConfiguration.TableName + """
+
+         WHERE processed_on_utc IS NULL
+           AND dead_lettered_on_utc IS NULL
+           AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= {0})
+         ORDER BY occurred_on_utc
+         LIMIT {1}
+         FOR UPDATE SKIP LOCKED
+        """;
 
     private static readonly ActivitySource ActivitySource = new(OutboxDiagnostics.ActivitySourceName);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
@@ -65,6 +81,15 @@ internal sealed class OutboxBatchProcessor(
         return total;
     }
 
+    // Only the host shutting down cancels a delivery. Any other OperationCanceledException (an HttpClient timeout,
+    // the handler timeout) is a failure of the handler that threw it.
+    private static bool IsShutdown(Exception exception, CancellationToken cancellationToken) =>
+        exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
+
+    // 2 s, 4 s, 8 s... capped at five minutes.
+    private static TimeSpan Backoff(int attempts) =>
+        TimeSpan.FromSeconds(Math.Min(MaxBackoff.TotalSeconds, Math.Pow(2, attempts)));
+
     private async Task<int> ProcessBatchAsync(CancellationToken cancellationToken)
     {
         // READ COMMITTED (the default): stricter isolation makes SKIP LOCKED fail with serialization errors.
@@ -72,17 +97,8 @@ internal sealed class OutboxBatchProcessor(
 
         DateTime utcNow = timeProvider.GetUtcNow().UtcDateTime;
 
-        // Same predicate as the partial index ix_outbox_messages_pending, ordered by its key.
         List<OutboxMessage> messages = await context.OutboxMessages
-            .FromSql($"""
-                SELECT * FROM public.outbox_messages
-                WHERE processed_on_utc IS NULL
-                  AND dead_lettered_on_utc IS NULL
-                  AND (next_attempt_on_utc IS NULL OR next_attempt_on_utc <= {utcNow})
-                ORDER BY occurred_on_utc
-                LIMIT {_options.BatchSize}
-                FOR UPDATE SKIP LOCKED
-                """)
+            .FromSqlRaw(PendingMessagesSql, utcNow, _options.BatchSize)
             .TagWith(OutboxDiagnostics.PollingQueryTag)
             .ToListAsync(cancellationToken);
 
@@ -100,9 +116,12 @@ internal sealed class OutboxBatchProcessor(
             .ToListAsync(cancellationToken))
             .Select(consumer => (consumer.OutboxMessageId, consumer.Handler))];
 
+        // The handlers of an event type are resolved once per batch, not once per message.
+        var handlersByEventType = new Dictionary<Type, string[]>();
+
         foreach (OutboxMessage message in messages)
         {
-            await DeliverAsync(message, consumed, utcNow, cancellationToken);
+            await DeliverAsync(message, consumed, handlersByEventType, utcNow, cancellationToken);
         }
 
         await context.SaveChangesAsync(cancellationToken);
@@ -114,6 +133,7 @@ internal sealed class OutboxBatchProcessor(
     private async Task DeliverAsync(
         OutboxMessage message,
         HashSet<(Guid, string)> consumed,
+        Dictionary<Type, string[]> handlersByEventType,
         DateTime utcNow,
         CancellationToken cancellationToken)
     {
@@ -144,33 +164,20 @@ internal sealed class OutboxBatchProcessor(
         activity?.SetTag("messaging.message.id", message.Id);
         activity?.SetTag("outbox.attempt", message.Attempts + 1);
 
-        string? failure = null;
+        string? failure;
 
-        await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
-
-        foreach (object handler in DomainEventHandlerInvoker.GetHandlers(scope.ServiceProvider, domainEvent.GetType()))
+        try
         {
-            string handlerName = handler.GetType().FullName!;
+            failure = await InvokeHandlersAsync(message, domainEvent, consumed, handlersByEventType, activity, cancellationToken);
+        }
+        catch (Exception exception) when (!IsShutdown(exception, cancellationToken))
+        {
+            // The handlers could not even be built (a missing or broken dependency). A failed attempt of this
+            // message, retried and eventually dead-lettered, instead of a broken batch that stalls the outbox.
+            failure = $"Resolving the handlers failed: {exception.Message}";
 
-            if (consumed.Contains((message.Id, handlerName)))
-            {
-                continue;
-            }
-
-            try
-            {
-                await DomainEventHandlerInvoker.InvokeAsync(handler, domainEvent, cancellationToken);
-
-                context.OutboxMessageConsumers.Add(new OutboxMessageConsumer { OutboxMessageId = message.Id, Handler = handlerName });
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                // The other handlers still run; only the failed ones run again on the retry.
-                failure = $"{handler.GetType().Name}: {exception.Message}";
-
-                activity?.AddException(exception);
-                logger.LogError(exception, "Outbox handler {Handler} failed for message {OutboxMessageId}", handlerName, message.Id);
-            }
+            activity?.AddException(exception);
+            LogHandlerResolutionFailed(logger, exception, message.Id);
         }
 
         if (failure is null)
@@ -194,21 +201,100 @@ internal sealed class OutboxBatchProcessor(
         message.NextAttemptOnUtc = utcNow + Backoff(message.Attempts);
     }
 
+    /// <returns>The last failure, or <see langword="null"/> when every pending handler succeeded.</returns>
+    private async Task<string?> InvokeHandlersAsync(
+        OutboxMessage message,
+        IDomainEvent domainEvent,
+        HashSet<(Guid, string)> consumed,
+        Dictionary<Type, string[]> handlersByEventType,
+        Activity? activity,
+        CancellationToken cancellationToken)
+    {
+        Type eventType = domainEvent.GetType();
+
+        if (!handlersByEventType.TryGetValue(eventType, out string[]? handlerNames))
+        {
+            handlerNames = await ResolveHandlerNamesAsync(eventType);
+            handlersByEventType[eventType] = handlerNames;
+        }
+
+        string? failure = null;
+
+        for (int index = 0; index < handlerNames.Length; index++)
+        {
+            string handlerName = handlerNames[index];
+
+            if (consumed.Contains((message.Id, handlerName)))
+            {
+                continue;
+            }
+
+            try
+            {
+                await InvokeHandlerAsync(domainEvent, index, cancellationToken);
+
+                context.OutboxMessageConsumers.Add(new OutboxMessageConsumer { OutboxMessageId = message.Id, Handler = handlerName });
+            }
+            catch (Exception exception) when (!IsShutdown(exception, cancellationToken))
+            {
+                // The other handlers still run; only the failed ones run again on the retry.
+                failure = $"{handlerName}: {exception.Message}";
+
+                activity?.AddException(exception);
+                LogHandlerFailed(logger, exception, handlerName, message.Id);
+            }
+        }
+
+        return failure;
+    }
+
+    private async Task<string[]> ResolveHandlerNamesAsync(Type eventType)
+    {
+        await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+
+        return [.. DomainEventHandlerInvoker.GetHandlers(scope.ServiceProvider, eventType)
+            .Select(handler => handler.GetType().FullName!)];
+    }
+
+    private async Task InvokeHandlerAsync(IDomainEvent domainEvent, int index, CancellationToken cancellationToken)
+    {
+        // A scope of its own: the handler's DbContext and other scoped services are not shared with the others.
+        await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+
+        object handler = DomainEventHandlerInvoker.GetHandlers(scope.ServiceProvider, domainEvent.GetType()).ElementAt(index);
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(_options.HandlerTimeoutInSeconds));
+
+        try
+        {
+            await DomainEventHandlerInvoker.InvokeAsync(handler, domainEvent, timeout.Token);
+        }
+        catch (OperationCanceledException exception) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"The handler did not finish within {_options.HandlerTimeoutInSeconds} s and was cancelled.",
+                exception);
+        }
+    }
+
     private void DeadLetter(OutboxMessage message, DateTime utcNow, string error)
     {
         message.DeadLetteredOnUtc = utcNow;
         message.NextAttemptOnUtc = null;
         message.Error = error;
 
-        logger.LogError(
-            "Outbox message {OutboxMessageId} ({Type}) is a dead letter after {Attempts} attempt(s): {Error}",
-            message.Id,
-            message.Type,
-            message.Attempts,
-            error);
+        LogDeadLetter(logger, message.Id, message.Type, message.Attempts, error);
     }
 
-    // 2 s, 4 s, 8 s... capped at five minutes.
-    private static TimeSpan Backoff(int attempts) =>
-        TimeSpan.FromSeconds(Math.Min(MaxBackoff.TotalSeconds, Math.Pow(2, attempts)));
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox handler {Handler} failed for message {OutboxMessageId}")]
+    private static partial void LogHandlerFailed(ILogger logger, Exception exception, string handler, Guid outboxMessageId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox could not resolve the handlers of message {OutboxMessageId}")]
+    private static partial void LogHandlerResolutionFailed(ILogger logger, Exception exception, Guid outboxMessageId);
+
+    [LoggerMessage(
+        Level = LogLevel.Error,
+        Message = "Outbox message {OutboxMessageId} ({Type}) is a dead letter after {Attempts} attempt(s): {Error}")]
+    private static partial void LogDeadLetter(ILogger logger, Guid outboxMessageId, string type, int attempts, string error);
 }

@@ -13,13 +13,15 @@ public sealed class User : AggregateRoot, IAuditable
     {
     }
 
-    public Email Email { get; private set; }
+    // Set by Create, or by EF Core when the user is loaded (the null-forgiving initializer is the documented way to
+    // tell the compiler so for a value object EF materializes).
+    public Email Email { get; private set; } = null!;
 
-    public string FirstName { get; private set; }
+    public string FirstName { get; private set; } = string.Empty;
 
-    public string LastName { get; private set; }
+    public string LastName { get; private set; } = string.Empty;
 
-    public string PasswordHash { get; private set; }
+    public string PasswordHash { get; private set; } = string.Empty;
 
     public IReadOnlyList<string> Roles => _roles.AsReadOnly();
 
@@ -71,10 +73,15 @@ public sealed class User : AggregateRoot, IAuditable
             return;
         }
 
-        if (!HasRole(role))
+        if (HasRole(role))
         {
-            _roles.Add(role);
+            return;
         }
+
+        _roles.Add(role);
+
+        // Permissions are derived from roles and cached: the event lets the cache be invalidated after the commit.
+        Raise(new UserRoleAssignedDomainEvent(Id, role));
     }
 
     public bool HasRole(string role) => _roles.Contains(role, StringComparer.Ordinal);

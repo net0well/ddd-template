@@ -1,5 +1,6 @@
 ﻿using Infrastructure.Authentication;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Infrastructure.Authorization;
@@ -17,15 +18,22 @@ internal sealed class PermissionAuthorizationHandler(IServiceScopeFactory servic
             return;
         }
 
-        await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
-
-        PermissionProvider permissionProvider = scope.ServiceProvider.GetRequiredService<PermissionProvider>();
-
-        HashSet<string> permissions = await permissionProvider.GetForUserIdAsync(userId);
+        IReadOnlyCollection<string> permissions = context.Resource is HttpContext httpContext
+            // Endpoint routing passes the request: reuse its scope instead of opening one (and a DbContext) more.
+            ? await httpContext.RequestServices.GetRequiredService<PermissionProvider>()
+                .GetForUserIdAsync(userId, httpContext.RequestAborted)
+            : await GetOutsideOfARequestAsync(userId);
 
         if (permissions.Contains(requirement.Permission))
         {
             context.Succeed(requirement);
         }
+    }
+
+    private async Task<IReadOnlyCollection<string>> GetOutsideOfARequestAsync(Guid userId)
+    {
+        await using AsyncServiceScope scope = serviceScopeFactory.CreateAsyncScope();
+
+        return await scope.ServiceProvider.GetRequiredService<PermissionProvider>().GetForUserIdAsync(userId);
     }
 }

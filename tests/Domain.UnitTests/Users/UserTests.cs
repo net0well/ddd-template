@@ -57,4 +57,20 @@ public sealed class UserTests
         user.Notifications.ShouldHaveSingleItem().ShouldBe(UserErrors.UnknownRole("SuperUser"));
         user.Roles.ShouldBe([Role.Member]);
     }
+
+    [Fact]
+    public void AssignRole_Should_RaiseAnEvent_OnlyWhenTheRoleIsNew()
+    {
+        // Arrange
+        var user = User.Create(Email.Create("john@example.com"), "John", "Doe", "hash");
+        user.ClearDomainEvents();
+
+        // Act
+        user.AssignRole(Role.Admin);
+        user.AssignRole(Role.Admin);
+        user.AssignRole(Role.Member);
+
+        // Assert: the permission cache is invalidated through this event
+        user.DomainEvents.ShouldHaveSingleItem().ShouldBe(new UserRoleAssignedDomainEvent(user.Id, Role.Admin));
+    }
 }

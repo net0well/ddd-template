@@ -29,11 +29,3 @@ internal sealed class OutboxMessage
 
     public string? Error { get; set; }
 }
-
-/// <summary>Records that a handler already processed a message, so a retry does not run it again.</summary>
-internal sealed class OutboxMessageConsumer
-{
-    public Guid OutboxMessageId { get; init; }
-
-    public string Handler { get; init; } = string.Empty;
-}

@@ -1,35 +1,31 @@
-﻿using Microsoft.AspNetCore.Authorization;
+﻿using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.Extensions.Options;
 
 namespace Infrastructure.Authorization;
 
-// Builds a policy on the fly for each permission name used with HasPermission(...).
-internal sealed class PermissionAuthorizationPolicyProvider : DefaultAuthorizationPolicyProvider
+/// <summary>
+/// Builds a policy for each permission name used with <c>HasPermission(...)</c>; any other name goes to the default
+/// provider. Registered as a singleton: the framework uses a single instance.
+/// </summary>
+/// <remarks>
+/// The permission policies are kept here, not added to <see cref="AuthorizationOptions"/>: the options are a plain
+/// dictionary shared by every request, and writing to it while other requests read it is not thread-safe.
+/// </remarks>
+internal sealed class PermissionAuthorizationPolicyProvider(IOptions<AuthorizationOptions> options)
+    : DefaultAuthorizationPolicyProvider(options)
 {
-    private readonly AuthorizationOptions _authorizationOptions;
+    private readonly ConcurrentDictionary<string, AuthorizationPolicy> _permissionPolicies = new(StringComparer.Ordinal);
 
-    public PermissionAuthorizationPolicyProvider(IOptions<AuthorizationOptions> options)
-        : base(options)
-    {
-        _authorizationOptions = options.Value;
-    }
+    // A permission policy depends only on its name, so the framework may cache the policies per endpoint.
+    public override bool AllowsCachingPolicies => true;
 
-    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName)
-    {
-        AuthorizationPolicy? policy = await base.GetPolicyAsync(policyName);
+    public override async Task<AuthorizationPolicy?> GetPolicyAsync(string policyName) =>
+        await base.GetPolicyAsync(policyName) ?? _permissionPolicies.GetOrAdd(policyName, CreatePermissionPolicy);
 
-        if (policy is not null)
-        {
-            return policy;
-        }
-
-        AuthorizationPolicy permissionPolicy = new AuthorizationPolicyBuilder()
+    private static AuthorizationPolicy CreatePermissionPolicy(string permission) =>
+        new AuthorizationPolicyBuilder()
             .RequireAuthenticatedUser()
-            .AddRequirements(new PermissionRequirement(policyName))
+            .AddRequirements(new PermissionRequirement(permission))
             .Build();
-
-        _authorizationOptions.AddPolicy(policyName, permissionPolicy);
-
-        return permissionPolicy;
-    }
 }

@@ -18,8 +18,12 @@ public sealed class JwtOptions
     [Required]
     public string Audience { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Lifetime of an access token. Short on purpose: logging out revokes the refresh tokens, but an access token
+    /// stays valid until it expires; the rotating refresh token keeps the session going.
+    /// </summary>
     [Range(1, 1440)]
-    public int ExpirationInMinutes { get; init; } = 60;
+    public int ExpirationInMinutes { get; init; } = 15;
 
     [Range(1, 365)]
     public int RefreshTokenExpirationInDays { get; init; } = 7;

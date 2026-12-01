@@ -7,7 +7,7 @@ using SharedKernel.Results;
 
 namespace Application.Users.Refresh;
 
-internal sealed class RefreshTokenCommandHandler(
+internal sealed partial class RefreshTokenCommandHandler(
     IRefreshTokensWritableRepository refreshTokens,
     IUsersSearchableRepository users,
     IUnitOfWork unitOfWork,
@@ -76,7 +76,7 @@ internal sealed class RefreshTokenCommandHandler(
 
     private async Task RevokeAllSessionsAsync(Guid userId, DateTime utcNow, CancellationToken cancellationToken)
     {
-        logger.LogWarning("Refresh token reuse detected for user {UserId}; revoking all sessions", userId);
+        LogRefreshTokenReuse(logger, userId);
 
         foreach (RefreshToken token in await refreshTokens.GetActiveByUserIdAsync(userId, utcNow, cancellationToken))
         {
@@ -85,4 +85,7 @@ internal sealed class RefreshTokenCommandHandler(
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Refresh token reuse detected for user {UserId}; revoking all sessions")]
+    private static partial void LogRefreshTokenReuse(ILogger logger, Guid userId);
 }

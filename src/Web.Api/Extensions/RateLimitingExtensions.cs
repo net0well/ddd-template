@@ -4,10 +4,14 @@ using Application.Abstractions.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
 using SharedKernel.Notifications;
 using SharedKernel.Results;
-using Web.Api.Infrastructure;
+using Web.Api.Http;
 
 namespace Web.Api.Extensions;
 
+/// <remarks>
+/// The counters live in each instance's memory: with N instances behind a load balancer, a client gets up to N times
+/// the configured limit. Enforce a global limit at the gateway (or with a limiter backed by a shared store).
+/// </remarks>
 internal static class RateLimitingExtensions
 {
     internal static IServiceCollection AddRateLimitingInternal(
@@ -63,7 +67,7 @@ internal static class RateLimitingExtensions
         }
 
         await context.HttpContext.Response.WriteAsJsonAsync(
-            CommandResult.Fail(Notification.BusinessRule("Request.RateLimited", "Too many requests. Try again later.")),
+            CommandResult.Fail(Notification.BusinessRule("Request.RateLimited", "Muitas requisições. Tente novamente mais tarde.")),
             cancellationToken);
     }
 }

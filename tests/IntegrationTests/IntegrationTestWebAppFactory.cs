@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
+using Testcontainers.Redis;
 
 namespace IntegrationTests;
 
@@ -18,9 +19,13 @@ public sealed class IntegrationTestWebAppFactory : WebApplicationFactory<Program
         .WithPassword("postgres")
         .Build();
 
+    // The cache runs as in production: Redis as the second level and the backplane between instances.
+    private readonly RedisContainer _redisContainer = new RedisBuilder("redis:7.4").Build();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseSetting("ConnectionStrings:Database", _dbContainer.GetConnectionString());
+        builder.UseSetting("ConnectionStrings:Cache", _redisContainer.GetConnectionString());
 
         // Deterministic JWT settings so tokens can be issued and validated in tests.
         builder.UseSetting("Jwt:Secret", "super-duper-secret-value-that-should-be-in-user-secrets");
@@ -46,7 +51,7 @@ public sealed class IntegrationTestWebAppFactory : WebApplicationFactory<Program
 
     public async ValueTask InitializeAsync()
     {
-        await _dbContainer.StartAsync();
+        await Task.WhenAll(_dbContainer.StartAsync(), _redisContainer.StartAsync());
 
         // The app never migrates on startup; the test database is migrated here, like `dotnet ef database update`.
         using IServiceScope scope = Services.CreateScope();
@@ -57,6 +62,7 @@ public sealed class IntegrationTestWebAppFactory : WebApplicationFactory<Program
     public override async ValueTask DisposeAsync()
     {
         await _dbContainer.DisposeAsync();
+        await _redisContainer.DisposeAsync();
         await base.DisposeAsync();
     }
 }

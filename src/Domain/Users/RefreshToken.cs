@@ -16,7 +16,7 @@ public sealed class RefreshToken : AggregateRoot
 
     public Guid UserId { get; private set; }
 
-    public string TokenHash { get; private set; }
+    public string TokenHash { get; private set; } = string.Empty;
 
     public DateTime CreatedOnUtc { get; private set; }
 

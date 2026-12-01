@@ -13,10 +13,10 @@ Dependencies point inward: `Web.Api → Infrastructure, Jobs → Application →
 |---|---|
 | **SharedKernel** | Building blocks with no dependencies: `Primitives` (`Entity`, `AggregateRoot`, `ValueObject` — UUID v7 ids — and `IAuditable`), `Notifications` (`Notification`, `Notifiable`), `Results` (`CommandResult`), `Pagination` (`PagedList`), `Events`, `Persistence` (repository markers), `DependencyInjection` (`IInjectScoped` / `IInjectTransient` / `IInjectSingleton`). Time comes from .NET's `TimeProvider` (`FakeTimeProvider` in tests). |
 | **Domain** | Aggregates with behavior and private setters, value objects (`Email`), error catalogs, domain events, repository interfaces (`I{Aggregates}SearchableRepository` / `I{Aggregates}WritableRepository`), domain services (`UserRegistrationService`). |
-| **Application** | One folder per use case (command/query, handler, validator, response). Pipeline decorators: logging → validation → transaction. `IUnitOfWork`, `IJobScheduler`, auth abstractions. No EF Core, Hangfire or Serilog. |
-| **Infrastructure** | EF Core + PostgreSQL (snake_case), repository implementations, `UnitOfWork`, migrations, transactional outbox, auditing interceptor, JWT + refresh tokens, versioned password hashing, permissions, HybridCache. |
+| **Application** | One folder per use case (command/query, handler, validator, response). Pipeline decorators: instrumentation (log, span, metric) → validation → transaction. `IUnitOfWork`, `IJobScheduler`, `IIdempotencyStore`, auth abstractions. No EF Core, Hangfire or Serilog. |
+| **Infrastructure** | EF Core + PostgreSQL (snake_case), repository implementations, `UnitOfWork`, migrations, optimistic concurrency, transactional outbox, auditing interceptor, JWT + refresh tokens, versioned password hashing, permissions, FusionCache (as `HybridCache`) with Redis, idempotency keys. |
 | **Jobs** | Hangfire: PostgreSQL storage (schema `hangfire`), server, dashboard with Basic auth, `JobBase` + auto-scheduled recurring jobs, `CommandJob<T>` behind `IJobScheduler`. |
-| **Web.Api** | Minimal-API endpoints, Swagger, Serilog, OpenTelemetry, forwarded headers, rate limiting, idempotency, security headers, health checks, global exception handling. |
+| **Web.Api** | Minimal-API endpoints under `/api/v1`, Swagger, Serilog, OpenTelemetry, forwarded headers, rate limiting, idempotency, security headers, health checks, global exception handling. |
 
 ## Conventions
 
@@ -39,7 +39,7 @@ await unitOfWork.SaveChangesAsync(cancellationToken);
 return CommandResult.Ok(todoItem.Id);
 ```
 
-Every response — success, notification, framework error (401/403/404/429) or unhandled exception — has the same
+Every response — success, notification, framework error (401/403/404/405/429) or unhandled exception — has the same
 envelope. The notification type decides the status code (`Validation`/`BusinessRule` 400, `Unauthorized` 401,
 `Forbidden` 403, `NotFound` 404, `Conflict` 409, `Failure` 500):
 
@@ -47,13 +47,33 @@ envelope. The notification type decides the status code (`Validation`/`BusinessR
 {
   "success": false,
   "data": null,
-  "notifications": [{ "key": "Description", "message": "'Description' must not be empty.", "type": "Validation" }],
+  "notifications": [{ "key": "Description", "message": "'Description' deve ser informado.", "type": "Validation" }],
   "traceId": "0af7651916cd43dd8448eb211c80319c"
 }
 ```
 
 `traceId` is the W3C trace id of the request: the `trace_id` of all its logs in Loki and of its trace in Tempo
 (see [Observability](#observability)). Saving an aggregate that is not valid throws, as a safety net.
+
+Messages are in Portuguese (pt-BR): the domain's error catalogs and FluentValidation, whose culture is set once in
+`Application.DependencyInjection.ValidationCulture`. Change that constant to switch the validation language.
+
+A creation answers `201 Created` with the usual envelope (`data` is the new id) and a `Location` header with the URL
+of the new resource, built from the name of its GET route — rename the route and the header follows:
+
+```http
+HTTP/1.1 201 Created
+Location: /api/v1/todos/0193b5d2-7c4e-7a51-9f3e-2b8d4c6a1e90
+
+{ "success": true, "data": "0193b5d2-7c4e-7a51-9f3e-2b8d4c6a1e90", "notifications": [], "traceId": "…" }
+```
+
+### Optimistic concurrency
+
+Every aggregate root is versioned with PostgreSQL's `xmin` (no column to maintain). When two requests load the same
+aggregate and both save, the second one fails instead of silently overwriting the first: `409 Request.Conflict`,
+"reload and try again". A handler that can resolve the conflict itself catches `DataConflictException` — the login
+does, for the password-hash upgrade, so concurrent logins never fail because of it.
 
 ### Repositories and unit of work
 
@@ -95,11 +115,27 @@ lost and never published for a change that was rolled back. A background process
 - **Housekeeping and monitoring** — processed messages are deleted after `Outbox:RetentionInDays`; `/health` reports
   the outbox as *Degraded* when there are dead letters or delivery is more than five minutes behind.
 - **Handlers must be quick** — the batch keeps its rows locked while they run. Slow work (e-mail, HTTP calls) is
-  enqueued as a background job (`IJobScheduler`), which has its own retries.
+  enqueued as a background job (`IJobScheduler`), which has its own retries. A handler still running after
+  `Outbox:HandlerTimeoutInSeconds` (30) is cancelled and counts as a failed attempt, so one stuck call cannot hold the
+  batch forever.
+- **Isolated handlers** — each handler runs in its own DI scope (its own `DbContext`), so one that fails cannot leave
+  tracked changes behind for the next. A failing handler never stops the processor or the host.
 
-Events are serialized as JSON and resolved by type name from the Domain assembly: keep them small, with primitive
-values (ids, strings). Ordering follows the time they occurred but is not guaranteed across retries.
-`Outbox:Enabled=false` stops delivery in that process (events are still written), e.g. to deliver from workers only.
+Events are serialized as JSON: keep them small, with primitive values (ids, strings). Each event has a stable name,
+stored with the message and independent of the CLR type, so classes can be renamed or moved freely:
+
+```csharp
+[DomainEventName("todos.item-completed")]
+public sealed record TodoItemCompletedDomainEvent(Guid TodoItemId) : IDomainEvent;
+```
+
+Never reuse or change a name already in production (an architecture test requires the attribute and unique names).
+During a rolling deploy an instance on the old version does not know a new event: if it claims one, the message
+becomes a dead letter — replay it with the SQL above once every instance runs the new version. The same holds the
+first time a service upgrades to these names from a version that stored CLR type names: the new version reads both,
+the old one only its own. Ordering follows the
+time events occurred but is not guaranteed across retries. `Outbox:Enabled=false` stops delivery in that process
+(events are still written), e.g. to deliver from workers only.
 
 ### Auditing
 
@@ -124,8 +160,67 @@ public sealed class TodoItem : AggregateRoot, IAuditable
 Handlers, validators, endpoints and event handlers are discovered by convention. Any other class implements
 `IInjectScoped`, `IInjectTransient` or `IInjectSingleton` and is registered as itself and its interfaces.
 
+### Caching
+
+Code depends only on .NET's `HybridCache`; the implementation is [FusionCache](https://github.com/ZiggyCreatures/FusionCache).
+With `ConnectionStrings:Cache` set, Redis is the second level shared by every instance **and the backplane**: when one
+instance changes or removes an entry, the copy every other instance keeps in memory is evicted too, so instances
+behind a load balancer do not serve stale data. Without it, each instance caches in memory only — fine for one
+instance, stale reads for up to the entry's lifetime with several.
+
+- **Invalidate on change** — the handler that changes the data removes the key (`cache.RemoveAsync`), or the
+  handler of the domain event does (see `UserRoleAssignedDomainEventHandler`). Every cached value has an expiration.
+- **Redis is optional at run time** — at startup the app waits up to 5 s for the connection, then starts without it
+  if needed and keeps reconnecting in the background. No request ever waits for the connection to open; a read from
+  Redis is abandoned after 1 s and a failing Redis is skipped for 5 s (circuit breaker): requests are served from
+  memory and the database, and `/health` reports *Degraded*. FusionCache does not time-limit writes to Redis: one
+  that hangs in the middle of a command holds a write until the client's `asyncTimeout` (5 s by default — tune it in
+  the connection string, e.g. `redis:6379,asyncTimeout=1000`).
+- **Factories** — use the `GetOrCreateAsync` overload with a state and a `static` lambda on hot paths: a cache hit
+  then allocates nothing. Concurrent misses of the same key run the factory once (stampede protection).
+
+### Idempotency
+
+Creation endpoints marked `.WithIdempotency()` honor an optional `Idempotency-Key` header (up to 128 characters), so
+a client can safely retry a request whose response it never got:
+
+| The same key… | Response |
+|---|---|
+| for the first time | The request runs; a success (2xx/3xx) is stored |
+| again, same request, after it completed | The stored response again — same status, body and `Location` — with `Idempotent-Replayed: true`, without running it twice |
+| again while the first is still running | `409 Request.InProgress` — retry later |
+| for a different request (another body or query) | `422` — a key belongs to one request |
+
+A request that fails (4xx/5xx) releases its key, so it can be fixed and sent again with the same key; a key whose
+operation succeeded is never released, even if storing its response fails. Keys are scoped per user, method and
+path, and kept in PostgreSQL (`idempotency_keys`), so every instance sees them; `INSERT … ON CONFLICT DO NOTHING`
+guarantees that of concurrent copies exactly one runs. A key whose request never completed (its process died) is
+handed over to a repeat of the same request after `Idempotency:InProgressTimeoutInSeconds` (60) — keep that above
+your slowest idempotent request. Each claim carries a token, so a request that ran past that timeout and lost its key
+can neither overwrite the new holder's response nor release its claim. Keys are deleted after
+`Idempotency:RetentionInHours` (24) by an hourly job.
+
+### Background jobs
+
+`IJobScheduler.Enqueue(command)` runs a command later, through its regular decorated handler, in a Hangfire worker.
+
+- **No HTTP request** — `IUserContext.UserId` is not available to a handler run by a job: a command meant for the
+  background carries the ids it needs.
+- **Retries** — a failure that may pass (`Failure`, `Conflict`) is retried with Hangfire's backoff; invalid input, a
+  broken rule or a missing resource fails at once (`PermanentJobFailureException`), since every retry would fail the
+  same way.
+- **Stored by type** — the command's type and values are serialized into Hangfire's storage: renaming or reshaping a
+  command breaks the jobs still queued with the old one. The same goes for recurring job ids.
+- **Schema** — Hangfire creates and upgrades its own schema (`Jobs:Schema`) on startup, which needs DDL rights. Where
+  the application's database role may not change the schema, set `Jobs:PrepareSchemaIfNecessary=false` and run one
+  instance with it on (with a role that has those rights) as a deploy step. Services sharing a database each use
+  their own schema.
+
 ## Security
 
+- **Access tokens** live 15 minutes (`Jwt:ExpirationInMinutes`): revoking a session revokes its refresh tokens, but
+  an access token already issued stays valid until it expires, so keep it short. Permissions are not in the token:
+  they are read (cached, invalidated on change) on each request, so a role change applies at once.
 - **Refresh tokens** are stored hashed, rotated on every use, and reusing a rotated token revokes the whole session.
   The row is versioned with PostgreSQL's `xmin`: two concurrent refreshes with the same token cannot both succeed
   (the loser gets `409 Users.RefreshTokenConflict`).
@@ -135,12 +230,14 @@ Handlers, validators, endpoints and event handlers are discovered by convention.
 - **Behind a reverse proxy** the client IP and scheme come from `X-Forwarded-For` / `X-Forwarded-Proto`, but only
   when sent by a trusted proxy (loopback by default). Add your proxy to `ForwardedHeaders:KnownProxies` or
   `ForwardedHeaders:KnownNetworks`; otherwise every client shares the proxy's IP and its rate limit.
+- **Rate limits are per instance** (kept in memory): with three instances a client gets up to three times the
+  configured limit. For a strict global limit, enforce it at the gateway or with a distributed limiter.
 
 ## Getting started
 
 ```bash
 cp .env.example .env                                 # then set GRAFANA_ADMIN_PASSWORD (never committed)
-docker compose up -d postgres observability          # PostgreSQL + Grafana/Loki/Tempo
+docker compose up -d postgres redis observability    # PostgreSQL + Redis + Grafana/Loki/Tempo
 
 # Migrations are never applied on startup — apply them yourself:
 dotnet ef database update --project src/Infrastructure --startup-project src/Web.Api
@@ -167,7 +264,7 @@ collector inside the compose network.
 |---|---|
 | `/swagger` | API documentation (Development only) |
 | `/hangfire` | Jobs dashboard — Basic auth, credentials in `Jobs:Dashboard` |
-| `/health`, `/health/live` | Readiness (database and outbox) and liveness |
+| `/health`, `/health/live` | Readiness (database, outbox and Redis — the last two report *Degraded*, not down) and liveness |
 | http://localhost:3000 | Grafana (logs, traces, metrics) — login with `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` from `.env` |
 
 New migration (generated by you, never at runtime):
@@ -182,8 +279,13 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
   `OTEL_EXPORTER_OTLP_ENDPOINT` is set (docker compose sets it), logs are also exported over OTLP to **Loki**.
   Levels are configured in the `Serilog` section of `appsettings*.json`. The outbox polling query is left out of
   the SQL log, which would otherwise get a line every second in Development.
-- **Traces and metrics** — OpenTelemetry (ASP.NET Core, HttpClient, Npgsql, runtime, one trace per job, outbox
-  deliveries) exported over OTLP to **Tempo** and **Prometheus**.
+- **Traces and metrics** — OpenTelemetry (ASP.NET Core, HttpClient, Npgsql, FusionCache, runtime, one trace per
+  job, outbox deliveries) exported over OTLP to **Tempo** and **Prometheus**. Every command and query is a span of
+  its own and is measured by the `application.request.duration` histogram (tags `request.name`, `request.kind`
+  — command or query — and `request.outcome`: `success`; `rejected` for expected notifications such as validation,
+  rules, not found or conflicts; `failure` when a `Failure` notification is among them; `exception`; `cancelled`
+  when the caller gave up, which is not an error). Notifications are logged structured (`Key`, `Message`, `Type`),
+  so they can be queried in Loki.
 - **Finding a request** — take the `traceId` from the response and, in Grafana → Explore:
   - Loki: `{service_name="Web.Api"} | trace_id="<traceId>"` — every log of that request, including the delivery of
     its domain events;
@@ -205,7 +307,11 @@ Optional, with defaults in `appsettings.json`:
 
 | Section | Settings |
 |---|---|
-| `Outbox` | `Enabled`, `PollingIntervalInMilliseconds` (1000), `BatchSize` (50), `MaxAttempts` (5), `RetentionInDays` (7) |
+| `ConnectionStrings` | `Cache` — Redis (`host:port`); empty: memory-only cache |
+| `Outbox` | `Enabled`, `PollingIntervalInMilliseconds` (1000), `BatchSize` (50), `MaxAttempts` (5), `RetentionInDays` (7), `HandlerTimeoutInSeconds` (30) |
+| `Idempotency` | `RetentionInHours` (24), `InProgressTimeoutInSeconds` (60) |
+| `Jwt` | `ExpirationInMinutes` (15), `RefreshTokenExpirationInDays` (7) |
+| `Jobs` | `Schema` (`hangfire`), `PrepareSchemaIfNecessary` (true), `Server:Enabled`, `Server:WorkerCount` (5) |
 | `PasswordHasher` | `Iterations` (210000) |
 | `ForwardedHeaders` | `KnownProxies`, `KnownNetworks` (e.g. `10.0.0.0/8`), `ForwardLimit` (1) |
 | `RateLimiting` | `Global` / `Authentication`: `PermitLimit`, `WindowInSeconds` |
@@ -221,10 +327,12 @@ dotnet test --solution CleanArchitecture.slnx    # Docker must be running (Testc
 
 - `Domain.UnitTests` — aggregates, value objects, domain services, `CommandResult`, `PagedList`.
 - `Application.UnitTests` — handlers (repositories and unit of work substituted), validators, decorators.
-- `IntegrationTests` — the real API over HTTP against PostgreSQL: envelope, auth, caching, jobs, unit of work,
-  outbox (delivery, retries, dead letters, concurrent processors, cleanup), auditing, refresh-token concurrency,
-  password hashing, dependency-injection markers. The outbox processor is off in tests; they deliver it explicitly.
-- `ArchitectureTests` — layer dependencies and conventions.
+- `IntegrationTests` — the real API over HTTP against PostgreSQL and Redis: envelope, auth, permissions, caching
+  (including two instances sharing Redis), idempotency (replay, concurrent claims, takeover, retention), jobs and
+  their retries, unit of work and optimistic concurrency, outbox (delivery, retries, timeouts, dead letters,
+  concurrent processors, cleanup), auditing, refresh-token concurrency, password hashing, dependency-injection
+  markers. The outbox processor is off in tests; they deliver it explicitly.
+- `ArchitectureTests` — layer dependencies and conventions (handlers, validators, domain event names, jobs).
 
 The tests use xUnit v3 on Microsoft.Testing.Platform (`global.json` selects it for `dotnet test`); each test
 project is also an executable that can be run directly. Tests pass `TestContext.Current.CancellationToken` to

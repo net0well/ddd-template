@@ -16,19 +16,21 @@ public sealed class ApiDocumentationTests(IntegrationTestWebAppFactory factory) 
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
         JsonElement paths = document.RootElement.GetProperty("paths");
 
-        JsonElement createTodo = paths.GetProperty("/todos").GetProperty("post");
+        JsonElement createTodo = paths.GetProperty("/api/v1/todos").GetProperty("post");
         createTodo.GetProperty("operationId").GetString().ShouldBe("CreateTodo");
         createTodo.GetProperty("responses").EnumerateObject().Select(r => r.Name)
-            .ShouldBe(["201", "400", "404", "401", "409", "500"], ignoreOrder: true);
+            .ShouldBe(["201", "400", "404", "401", "409", "422", "500"], ignoreOrder: true);
         createTodo.GetProperty("security").GetArrayLength().ShouldBe(1);
         createTodo.GetProperty("parameters").EnumerateArray()
             .ShouldContain(p => p.GetProperty("name").GetString() == "Idempotency-Key");
+        createTodo.GetProperty("responses").GetProperty("201").GetProperty("headers").EnumerateObject()
+            .Select(h => h.Name).ShouldBe(["Location", "Idempotent-Replayed"], ignoreOrder: true);
 
-        JsonElement login = paths.GetProperty("/users/login").GetProperty("post");
+        JsonElement login = paths.GetProperty("/api/v1/users/login").GetProperty("post");
         login.TryGetProperty("security", out _).ShouldBeFalse();
         login.GetProperty("responses").TryGetProperty("429", out _).ShouldBeTrue();
 
-        paths.GetProperty("/users/{userId}").GetProperty("get").GetProperty("responses")
+        paths.GetProperty("/api/v1/users/{userId}").GetProperty("get").GetProperty("responses")
             .TryGetProperty("403", out _).ShouldBeTrue();
 
         document.RootElement.GetProperty("components").GetProperty("schemas").GetProperty("CommandResultOfGuid")
@@ -49,7 +51,7 @@ public sealed class ApiDocumentationTests(IntegrationTestWebAppFactory factory) 
     }
 
     [Theory]
-    [InlineData("todos", HttpStatusCode.Unauthorized, "Request.Unauthorized")]
+    [InlineData("api/v1/todos", HttpStatusCode.Unauthorized, "Request.Unauthorized")]
     [InlineData("this-route-does-not-exist", HttpStatusCode.NotFound, "Request.NotFound")]
     public async Task FrameworkErrors_Should_UseTheStandardEnvelope(string path, HttpStatusCode status, string key)
     {
@@ -67,7 +69,7 @@ public sealed class ApiDocumentationTests(IntegrationTestWebAppFactory factory) 
     public async Task Envelope_Should_CarryTheTraceIdOfTheRequest_ForLogLookup()
     {
         // Act
-        HttpResponseMessage response = await HttpClient.GetAsync("todos", TestContext.Current.CancellationToken);
+        HttpResponseMessage response = await HttpClient.GetAsync("api/v1/todos", TestContext.Current.CancellationToken);
 
         // Assert
         Envelope<object> envelope = await ReadEnvelopeAsync<object>(response);

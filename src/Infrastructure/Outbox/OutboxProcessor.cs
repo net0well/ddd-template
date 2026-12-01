@@ -9,7 +9,11 @@ namespace Infrastructure.Outbox;
 /// Polls the outbox: drains full batches back to back, waits the polling interval when it is empty, and deletes
 /// old processed messages once an hour. While the database is unavailable it backs off up to a minute.
 /// </summary>
-internal sealed class OutboxProcessor(
+/// <remarks>
+/// Nothing but the host shutting down may end the loop: an exception escaping <see cref="ExecuteAsync"/> stops the
+/// whole application (<c>BackgroundServiceExceptionBehavior.StopHost</c>, the default since .NET 6).
+/// </remarks>
+internal sealed partial class OutboxProcessor(
     IServiceScopeFactory serviceScopeFactory,
     TimeProvider timeProvider,
     IOptions<OutboxOptions> options,
@@ -47,6 +51,14 @@ internal sealed class OutboxProcessor(
         }
     }
 
+    // Only the host shutting down is a cancellation; any other OperationCanceledException is a failure to retry.
+    private static bool IsShutdown(Exception exception, CancellationToken stoppingToken) =>
+        exception is OperationCanceledException && stoppingToken.IsCancellationRequested;
+
+    // 2 s, 4 s, 8 s... up to a minute, so an outage does not flood the logs.
+    private static TimeSpan FailureDelay(int consecutiveFailures) =>
+        TimeSpan.FromSeconds(Math.Min(MaxFailureDelay.TotalSeconds, Math.Pow(2, consecutiveFailures)));
+
     /// <returns><see langword="false"/> when polling failed.</returns>
     private async Task<bool> DrainAsync(CancellationToken stoppingToken)
     {
@@ -64,10 +76,10 @@ internal sealed class OutboxProcessor(
 
             return true;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!IsShutdown(exception, stoppingToken))
         {
             // The loop must survive a database outage; the messages stay pending for the next poll.
-            logger.LogError(exception, "Outbox polling failed");
+            LogPollingFailed(logger, exception);
             return false;
         }
     }
@@ -82,16 +94,21 @@ internal sealed class OutboxProcessor(
 
             if (deleted > 0)
             {
-                logger.LogInformation("Deleted {Count} processed outbox message(s)", deleted);
+                LogProcessedMessagesDeleted(logger, deleted);
             }
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!IsShutdown(exception, stoppingToken))
         {
-            logger.LogError(exception, "Outbox cleanup failed");
+            LogCleanupFailed(logger, exception);
         }
     }
 
-    // 2 s, 4 s, 8 s... up to a minute, so an outage does not flood the logs.
-    private static TimeSpan FailureDelay(int consecutiveFailures) =>
-        TimeSpan.FromSeconds(Math.Min(MaxFailureDelay.TotalSeconds, Math.Pow(2, consecutiveFailures)));
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox polling failed")]
+    private static partial void LogPollingFailed(ILogger logger, Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deleted {Count} processed outbox message(s)")]
+    private static partial void LogProcessedMessagesDeleted(ILogger logger, int count);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Outbox cleanup failed")]
+    private static partial void LogCleanupFailed(ILogger logger, Exception exception);
 }

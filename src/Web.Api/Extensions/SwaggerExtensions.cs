@@ -9,13 +9,17 @@ internal static class SwaggerExtensions
     internal const string BearerScheme = "Bearer";
 
     private const string Description = """
+        Every endpoint is under `/api/v1`.
+
         ### Authentication
-        1. `POST /users/register`, then `POST /users/login` — the response has an `accessToken` and a `refreshToken`.
+        1. `POST /api/v1/users/register`, then `POST /api/v1/users/login` — the response has an `accessToken` and a `refreshToken`.
         2. Click **Authorize** and paste the `accessToken`.
-        3. When it expires, `POST /users/refresh-token`: the refresh token is rotated (reusing an old one ends every session).
+        3. When it expires, `POST /api/v1/users/refresh-token`: the refresh token is rotated (reusing an old one ends every session).
 
         ### Response envelope
-        Every response — including errors — is `{ "success", "data", "notifications", "traceId" }`.
+        Every response — including errors — is `{ "success", "data", "notifications", "traceId" }`; every problem
+        of a request is reported at once in `notifications`, each with a `key`, a `message` and a `type`.
+        A creation answers 201 with the new id in `data` and its URL in the `Location` header.
         The notification `type` decides the status code:
 
         | type | status |
@@ -31,6 +35,10 @@ internal static class SwaggerExtensions
         `traceId` (and the `Correlation-Id` response header) identifies the request in the logs and traces:
         Grafana → Explore → Loki `{service_name="Web.Api"} | trace_id="<traceId>"`, or search it in Tempo.
         Send your own `Correlation-Id` header to propagate a correlation id from the caller.
+
+        ### Idempotency
+        Creations accept an `Idempotency-Key` header: a repeat with the same key (a retry after a timeout) gets the
+        original response again, marked `Idempotent-Replayed: true`, instead of creating a second resource.
 
         ### Limits
         A global rate limit applies per user (or IP); authentication endpoints have a stricter one. Exceeding it
@@ -50,7 +58,7 @@ internal static class SwaggerExtensions
                 Description = Description
             });
 
-            // Several slices have a class with the same name (TodoResponse, Request…); ids must be unique.
+            // Several slices have a class with the same name (Request…); ids must be unique.
             options.CustomSchemaIds(SchemaId);
 
             options.AddSecurityDefinition(BearerScheme, new OpenApiSecurityScheme
@@ -90,7 +98,7 @@ internal static class SwaggerExtensions
         return app;
     }
 
-    // "CommandResultOfGuid", "GetByIdTodoResponse", "TodosCreateRequest"…
+    // "CommandResultOfGuid", "TodosTodoResponse", "TodosCreateRequest"…
     private static string SchemaId(Type type)
     {
         string name = type.IsGenericType

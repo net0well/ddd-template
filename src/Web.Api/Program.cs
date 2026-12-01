@@ -7,7 +7,6 @@ using Microsoft.Extensions.Options;
 using Serilog;
 using Web.Api;
 using Web.Api.Extensions;
-using Web.Api.Infrastructure;
 
 // Catches startup failures before the configured logger exists.
 Log.Logger = new LoggerConfiguration().WriteTo.Console(formatProvider: CultureInfo.InvariantCulture).CreateLogger();
@@ -50,14 +49,17 @@ try
     app.UseRequestContextLogging();
     app.UseRequestLogging(app.Services.GetRequiredService<IOptions<JobsOptions>>().Value.Dashboard.Path);
     app.UseExceptionHandler();
-    app.UseStatusCodePages(EmptyErrorResponseWriter.WriteAsync);
+
+    // Bodiless error responses (401, 403, 404, 405...) get the envelope through the problem details service.
+    app.UseStatusCodePages();
     app.UseSecurityHeaders();
     app.UseCors();
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseRateLimiter();
+    app.UseIdempotentRequests();
 
-    app.MapEndpoints();
+    app.MapEndpoints(app.MapGroup(EndpointExtensions.ApiRoutePrefix));
     app.MapHealthCheckEndpoints();
     app.MapJobsDashboard();
 
