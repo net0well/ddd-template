@@ -60,6 +60,55 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
         exception.Message.ShouldContain("TodoItems.DescriptionRequired");
     }
 
+    [Fact]
+    public async Task SaveChanges_Should_Refuse_WhenATrackedAggregateRejectedAChange()
+    {
+        // Arrange: a handler forgot to check IsValid; the rejected change left the item untouched but notified
+        (Guid userId, Guid todoId) = await CreatePersistedTodoAsync();
+        using IServiceScope scope = Factory.Services.CreateScope();
+        TodoItem todoItem = await LoadTrackedAsync(scope, todoId, userId);
+        todoItem.UpdateDescription(string.Empty);
+
+        // Act & Assert: a loud failure instead of a silent success that saved nothing
+        InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
+            () => scope.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync());
+        exception.Message.ShouldContain("TodoItems.DescriptionRequired");
+    }
+
+    [Fact]
+    public async Task SaveChanges_Should_RejectAWriteBasedOnAStaleRead()
+    {
+        // Arrange: two requests load the same item before either saves
+        (Guid userId, Guid todoId) = await CreatePersistedTodoAsync();
+        using IServiceScope first = Factory.Services.CreateScope();
+        using IServiceScope second = Factory.Services.CreateScope();
+        (await LoadTrackedAsync(first, todoId, userId)).UpdateDescription("First writer");
+        (await LoadTrackedAsync(second, todoId, userId)).UpdateDescription("Second writer");
+
+        // Act
+        await first.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync(TestContext.Current.CancellationToken);
+
+        // Assert
+        await Should.ThrowAsync<DataConflictException>(
+            () => second.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync());
+    }
+
+    private static async Task<TodoItem> LoadTrackedAsync(IServiceScope scope, Guid todoId, Guid userId) =>
+        (await scope.ServiceProvider.GetRequiredService<ITodoItemsWritableRepository>().GetByIdAsync(todoId, userId))
+        .ShouldNotBeNull();
+
+    private async Task<(Guid UserId, Guid TodoId)> CreatePersistedTodoAsync()
+    {
+        Guid userId = await RegisterUserAsync(UniqueEmail());
+
+        using IServiceScope scope = Factory.Services.CreateScope();
+        var todoItem = TodoItem.Create(userId, "Concurrency", Priority.Low, null, []);
+        scope.ServiceProvider.GetRequiredService<ITodoItemsWritableRepository>().Add(todoItem);
+        await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync();
+
+        return (userId, todoItem.Id);
+    }
+
     private async Task<CommandResult> RegisterInTransactionAsync(string email, bool fail)
     {
         using IServiceScope scope = Factory.Services.CreateScope();

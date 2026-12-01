@@ -2,18 +2,25 @@ using System.Text;
 using Application.Abstractions.DependencyInjection;
 using Infrastructure.Authentication;
 using Infrastructure.Authorization;
+using Infrastructure.Caching;
 using Infrastructure.Database;
+using Infrastructure.Idempotency;
 using Infrastructure.Outbox;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Caching.StackExchangeRedis;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
+using ZiggyCreatures.Caching.Fusion;
+using ZiggyCreatures.Caching.Fusion.Backplane.StackExchangeRedis;
+using ZiggyCreatures.Caching.Fusion.Serialization.SystemTextJson;
 
 namespace Infrastructure;
 
@@ -21,24 +28,83 @@ public static class DependencyInjection
 {
     public const string HealthCheckReadyTag = "ready";
 
+    /// <summary>Connection string of the Redis used as distributed cache and backplane. Empty: memory only.</summary>
+    public const string CacheConnectionStringName = "Cache";
+
     public static IServiceCollection AddInfrastructure(
         this IServiceCollection services,
         IConfiguration configuration) =>
         services
             .AddSingleton(TimeProvider.System)
             .AddInjectableServices(typeof(DependencyInjection).Assembly)
-            .AddCaching()
+            .AddCaching(configuration)
             .AddDatabase(configuration)
             .AddOutbox(configuration)
+            .AddIdempotency()
             .AddHealthChecks(configuration)
             .AddAuthenticationInternal()
             .AddAuthorizationInternal();
 
-    private static IServiceCollection AddCaching(this IServiceCollection services)
+    /// <summary>
+    /// <see cref="Microsoft.Extensions.Caching.Hybrid.HybridCache"/> implemented by FusionCache. With a Redis connection
+    /// string, Redis is the second level shared by every instance and the backplane: a change on one instance evicts
+    /// the copy every other instance keeps in memory. Without one, each instance caches in memory only.
+    /// </summary>
+    private static IServiceCollection AddCaching(this IServiceCollection services, IConfiguration configuration)
     {
-#pragma warning disable EXTEXP0018 // HybridCache is released; the API is stable in .NET 10.
-        services.AddHybridCache();
-#pragma warning restore EXTEXP0018
+        string? redis = configuration.GetConnectionString(CacheConnectionStringName);
+
+        IFusionCacheBuilder cache = services.AddFusionCache()
+            .WithOptions(options =>
+            {
+                // While Redis is failing, skip it for a few seconds instead of paying for the failure on every call;
+                // the memory level and the database keep serving.
+                options.DistributedCacheCircuitBreakerDuration = TimeSpan.FromSeconds(5);
+                options.BackplaneCircuitBreakerDuration = TimeSpan.FromSeconds(5);
+            })
+            .WithDefaultEntryOptions(new FusionCacheEntryOptions
+            {
+                Duration = TimeSpan.FromMinutes(5),
+
+                // A slow Redis must not make every request slow: past this, the call goes on without it.
+                DistributedCacheHardTimeout = TimeSpan.FromSeconds(1)
+            });
+
+        if (!string.IsNullOrWhiteSpace(redis))
+        {
+            // One connection, opened asynchronously at startup, for the second level, the backplane and the health check.
+            services.AddSingleton(_ => new RedisConnection(redis));
+            services.AddHostedService<RedisConnectionWarmUp>();
+
+            cache
+                .WithSerializer(new FusionCacheSystemTextJsonSerializer())
+                .WithDistributedCache(serviceProvider => new RedisCache(Options.Create(new RedisCacheOptions
+                {
+                    // Never waits for the connection: see RedisConnection.GetIfOpenedAsync.
+                    ConnectionMultiplexerFactory = serviceProvider.GetRequiredService<RedisConnection>().GetIfOpenedAsync
+                })))
+                .WithBackplane(serviceProvider => new RedisBackplane(
+                    Options.Create(new RedisBackplaneOptions
+                    {
+                        ConnectionMultiplexerFactory = serviceProvider.GetRequiredService<RedisConnection>().GetAsync
+                    }),
+                    serviceProvider.GetRequiredService<ILogger<RedisBackplane>>()));
+
+            services.AddHealthChecks()
+                .AddCheck<RedisHealthCheck>("redis", failureStatus: HealthStatus.Degraded, tags: [HealthCheckReadyTag]);
+        }
+
+        cache.AsHybridCache();
+
+        return services;
+    }
+
+    private static IServiceCollection AddIdempotency(this IServiceCollection services)
+    {
+        services.AddOptions<IdempotencyOptions>()
+            .BindConfiguration(IdempotencyOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
 
         return services;
     }
@@ -78,7 +144,7 @@ public static class DependencyInjection
         services
             .AddHealthChecks()
             .AddNpgSql(configuration.GetConnectionString("Database")!, name: "postgres", tags: [HealthCheckReadyTag])
-            .AddCheck<OutboxHealthCheck>("outbox", failureStatus: HealthStatus.Degraded);
+            .AddCheck<OutboxHealthCheck>("outbox", failureStatus: HealthStatus.Degraded, tags: [HealthCheckReadyTag]);
 
         return services;
     }
@@ -130,7 +196,8 @@ public static class DependencyInjection
 
         services.AddTransient<IAuthorizationHandler, PermissionAuthorizationHandler>();
 
-        services.AddTransient<IAuthorizationPolicyProvider, PermissionAuthorizationPolicyProvider>();
+        // The framework uses a single policy provider; it keeps the permission policies it builds.
+        services.AddSingleton<IAuthorizationPolicyProvider, PermissionAuthorizationPolicyProvider>();
 
         return services;
     }

@@ -6,6 +6,8 @@ namespace Domain.Todos;
 public sealed class TodoItem : AggregateRoot, IAuditable
 {
     public const int DescriptionMaxLength = 500;
+    public const int MaxLabels = 10;
+    public const int LabelMaxLength = 50;
 
     private readonly List<string> _labels = [];
 
@@ -15,7 +17,8 @@ public sealed class TodoItem : AggregateRoot, IAuditable
 
     public Guid UserId { get; private set; }
 
-    public string Description { get; private set; }
+    // Set by Create, or by EF Core when the item is loaded.
+    public string Description { get; private set; } = string.Empty;
 
     public DateTime? DueDate { get; private set; }
 
@@ -37,7 +40,7 @@ public sealed class TodoItem : AggregateRoot, IAuditable
     public Guid? ModifiedBy { get; }
 
     /// <summary>
-    /// Creates the item. Check <see cref="Notifiable.IsValid"/> before persisting it.
+    /// Creates the item, collecting every broken rule. Check <see cref="Notifiable.IsValid"/> before persisting it.
     /// </summary>
     public static TodoItem Create(
         Guid userId,
@@ -68,6 +71,7 @@ public sealed class TodoItem : AggregateRoot, IAuditable
         }
 
         todoItem.CheckDescription(todoItem.Description);
+        todoItem.CheckLabels();
 
         if (todoItem.IsValid)
         {
@@ -127,5 +131,25 @@ public sealed class TodoItem : AggregateRoot, IAuditable
         }
 
         return true;
+    }
+
+    // An invariant of the aggregate, not only of the API request: items created any other way (Copy, a job, an
+    // import) obey the same limits.
+    private void CheckLabels()
+    {
+        if (_labels.Count > MaxLabels)
+        {
+            AddNotification(TodoItemErrors.TooManyLabels);
+        }
+
+        if (_labels.Exists(string.IsNullOrWhiteSpace))
+        {
+            AddNotification(TodoItemErrors.LabelRequired);
+        }
+
+        if (_labels.Exists(label => label?.Length > LabelMaxLength))
+        {
+            AddNotification(TodoItemErrors.LabelTooLong);
+        }
     }
 }

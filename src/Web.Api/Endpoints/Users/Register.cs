@@ -2,7 +2,7 @@ using Application.Abstractions.Messaging;
 using Application.Users.Register;
 using SharedKernel.Results;
 using Web.Api.Extensions;
-using Web.Api.Infrastructure;
+using Web.Api.Http;
 
 namespace Web.Api.Endpoints.Users;
 
@@ -15,13 +15,14 @@ internal sealed class Register : IEndpoint
         app.MapPost("users/register", async (
             Request request,
             ICommandHandler<RegisterUserCommand, Guid> handler,
+            HttpContext httpContext,
             CancellationToken cancellationToken) =>
         {
             var command = new RegisterUserCommand(request.Email, request.FirstName, request.LastName, request.Password);
 
             CommandResult<Guid> result = await handler.Handle(command, cancellationToken);
 
-            return result.ToHttpResult(StatusCodes.Status201Created);
+            return result.ToCreatedHttpResult(httpContext, GetById.RouteName, userId => new { userId });
         })
         .WithTags(Tags.Users)
         .WithName("RegisterUser")

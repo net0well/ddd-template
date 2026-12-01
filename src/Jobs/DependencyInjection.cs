@@ -43,7 +43,7 @@ public static class DependencyInjection
                     new PostgreSqlStorageOptions
                     {
                         SchemaName = options.Schema,
-                        PrepareSchemaIfNecessary = true,
+                        PrepareSchemaIfNecessary = options.PrepareSchemaIfNecessary,
                         QueuePollInterval = TimeSpan.FromSeconds(options.Server.QueuePollIntervalInSeconds)
                     })
                 .UseFilter(new JobObservabilityFilter(serviceProvider.GetRequiredService<ILoggerFactory>()));

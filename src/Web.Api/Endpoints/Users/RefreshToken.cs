@@ -3,7 +3,7 @@ using Application.Users;
 using Application.Users.Refresh;
 using SharedKernel.Results;
 using Web.Api.Extensions;
-using Web.Api.Infrastructure;
+using Web.Api.Http;
 
 namespace Web.Api.Endpoints.Users;
 

@@ -24,4 +24,11 @@ public sealed class OutboxOptions
     /// <summary>Processed messages older than this are deleted.</summary>
     [Range(1, 365)]
     public int RetentionInDays { get; init; } = 7;
+
+    /// <summary>
+    /// A handler still running after this long is cancelled and counts as a failed attempt. The rows of the batch stay
+    /// locked while handlers run, so slow work belongs in a background job, not in a domain event handler.
+    /// </summary>
+    [Range(1, 300)]
+    public int HandlerTimeoutInSeconds { get; init; } = 30;
 }

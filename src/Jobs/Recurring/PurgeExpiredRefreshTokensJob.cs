@@ -11,8 +11,8 @@ namespace Jobs.Recurring;
 /// Example recurring job. A job is a thin trigger: the work is a use case (command + handler) in Application,
 /// so it is unit-testable and goes through the same validation and logging as a request.
 /// </summary>
-[AutomaticRetry(Attempts = 3)]
-internal sealed class PurgeExpiredRefreshTokensJob(
+[AutomaticRetry(Attempts = 3, ExceptOn = new[] { typeof(PermanentJobFailureException) })]
+internal sealed partial class PurgeExpiredRefreshTokensJob(
     ICommandHandler<PurgeExpiredRefreshTokensCommand, int> handler,
     ILogger<PurgeExpiredRefreshTokensJob> logger) : JobBase(logger)
 {
@@ -30,6 +30,9 @@ internal sealed class PurgeExpiredRefreshTokensJob(
 
         EnsureSuccess(result);
 
-        _logger.LogInformation("Deleted {Count} expired refresh token(s)", result.Data);
+        LogDeleted(_logger, result.Data);
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Deleted {Count} expired refresh token(s)")]
+    private static partial void LogDeleted(ILogger logger, int count);
 }

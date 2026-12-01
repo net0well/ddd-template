@@ -51,7 +51,7 @@ public abstract class BaseIntegrationTest
     protected async Task<Guid> RegisterUserAsync(string email)
     {
         HttpResponseMessage response = await HttpClient.PostAsJsonAsync(
-            "users/register",
+            "api/v1/users/register",
             new { email, firstName = "Test", lastName = "User", password = Password });
 
         response.EnsureSuccessStatusCode();
@@ -61,7 +61,7 @@ public abstract class BaseIntegrationTest
 
     protected async Task<AccessTokens> LoginAsync(string email)
     {
-        HttpResponseMessage response = await HttpClient.PostAsJsonAsync("users/login", new { email, password = Password });
+        HttpResponseMessage response = await HttpClient.PostAsJsonAsync("api/v1/users/login", new { email, password = Password });
 
         response.EnsureSuccessStatusCode();
 

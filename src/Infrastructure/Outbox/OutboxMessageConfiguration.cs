@@ -5,11 +5,14 @@ namespace Infrastructure.Outbox;
 
 internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
 {
+    /// <summary>Also used by the polling query, which is raw SQL.</summary>
+    public const string TableName = "outbox_messages";
+
     public const int TypeMaxLength = 500;
 
     public void Configure(EntityTypeBuilder<OutboxMessage> builder)
     {
-        builder.ToTable("outbox_messages");
+        builder.ToTable(TableName);
 
         builder.HasKey(message => message.Id);
         builder.Property(message => message.Id).ValueGeneratedNever();
@@ -32,21 +35,5 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.HasIndex(message => message.DeadLetteredOnUtc)
             .HasDatabaseName("ix_outbox_messages_dead_lettered")
             .HasFilter("dead_lettered_on_utc IS NOT NULL");
-    }
-}
-
-internal sealed class OutboxMessageConsumerConfiguration : IEntityTypeConfiguration<OutboxMessageConsumer>
-{
-    public void Configure(EntityTypeBuilder<OutboxMessageConsumer> builder)
-    {
-        builder.ToTable("outbox_message_consumers");
-
-        builder.HasKey(consumer => new { consumer.OutboxMessageId, consumer.Handler });
-        builder.Property(consumer => consumer.Handler).HasMaxLength(OutboxMessageConfiguration.TypeMaxLength);
-
-        builder.HasOne<OutboxMessage>()
-            .WithMany()
-            .HasForeignKey(consumer => consumer.OutboxMessageId)
-            .OnDelete(DeleteBehavior.Cascade);
     }
 }

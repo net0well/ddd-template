@@ -13,7 +13,7 @@ namespace Jobs.Recurring;
 /// Synchronizes Hangfire with the code at startup: schedules every <see cref="IRecurringJob"/> and removes
 /// recurring jobs that no longer exist in code (Hangfire would keep trying to run a deleted type). Idempotent.
 /// </summary>
-internal sealed class RecurringJobsSynchronizer(
+internal sealed partial class RecurringJobsSynchronizer(
     IServiceScopeFactory serviceScopeFactory,
     IRecurringJobManager recurringJobManager,
     JobStorage jobStorage,
@@ -39,11 +39,7 @@ internal sealed class RecurringJobsSynchronizer(
             recurringJobManager.AddOrUpdate(recurringJob.Id, job, recurringJob.Cron, Options);
             registeredIds.Add(recurringJob.Id);
 
-            logger.LogInformation(
-                "Recurring job {RecurringJobId} scheduled with cron '{Cron}' (UTC) on queue {Queue}",
-                recurringJob.Id,
-                recurringJob.Cron,
-                recurringJob.Queue);
+            LogScheduled(logger, recurringJob.Id, recurringJob.Cron, recurringJob.Queue);
         }
 
         RemoveObsoleteJobs(registeredIds);
@@ -51,6 +47,8 @@ internal sealed class RecurringJobsSynchronizer(
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
+    // Removes every recurring job of the storage that is not in code: give each service its own Jobs:Schema, or one
+    // service would delete the recurring jobs of another.
     private void RemoveObsoleteJobs(HashSet<string> registeredIds)
     {
         using IStorageConnection connection = jobStorage.GetConnection();
@@ -59,7 +57,13 @@ internal sealed class RecurringJobsSynchronizer(
         {
             recurringJobManager.RemoveIfExists(existing.Id);
 
-            logger.LogWarning("Recurring job {RecurringJobId} no longer exists in code and was removed", existing.Id);
+            LogRemoved(logger, existing.Id);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Recurring job {RecurringJobId} scheduled with cron '{Cron}' (UTC) on queue {Queue}")]
+    private static partial void LogScheduled(ILogger logger, string recurringJobId, string cron, string queue);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Recurring job {RecurringJobId} no longer exists in code and was removed")]
+    private static partial void LogRemoved(ILogger logger, string recurringJobId);
 }

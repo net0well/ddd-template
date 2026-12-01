@@ -12,6 +12,12 @@ public sealed class JobsOptions
     [RegularExpression("^[a-z_][a-z0-9_]*$")]
     public string Schema { get; init; } = "hangfire";
 
+    /// <summary>
+    /// Whether Hangfire creates and upgrades its schema on startup (it needs DDL rights). Turn it off when the
+    /// application's database role may not change the schema, and create it as a deploy step instead (see README).
+    /// </summary>
+    public bool PrepareSchemaIfNecessary { get; init; } = true;
+
     public JobsServerOptions Server { get; init; } = new();
 
     public JobsDashboardOptions Dashboard { get; init; } = new();

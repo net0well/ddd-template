@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Domain.Todos;
 using Domain.Users;
+using Infrastructure.Idempotency;
 using Infrastructure.Outbox;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -16,6 +17,9 @@ internal sealed class ApplicationDbContext(
     TimeProvider timeProvider)
     : DbContext(options)
 {
+    /// <summary>Shadow property mapped to PostgreSQL's <c>xmin</c> system column on every aggregate.</summary>
+    internal const string ConcurrencyTokenProperty = "Version";
+
     public DbSet<User> Users => Set<User>();
 
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
@@ -25,6 +29,8 @@ internal sealed class ApplicationDbContext(
     internal DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
 
     internal DbSet<OutboxMessageConsumer> OutboxMessageConsumers => Set<OutboxMessageConsumer>();
+
+    internal DbSet<IdempotencyKey> IdempotencyKeys => Set<IdempotencyKey>();
 
     /// <summary>
     /// Saves the changes and, in the same transaction, the domain events they raised as outbox messages.
@@ -47,6 +53,7 @@ internal sealed class ApplicationDbContext(
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(ApplicationDbContext).Assembly);
 
         MapAuditStamps(modelBuilder);
+        MapConcurrencyTokens(modelBuilder);
     }
 
     // Get-only on the entity (the domain never sets them), so they are mapped here once for every IAuditable.
@@ -65,12 +72,30 @@ internal sealed class ApplicationDbContext(
         }
     }
 
-    // Safety net of the Notification pattern: a handler that forgot to check IsValid fails here
-    // instead of persisting an inconsistent aggregate.
+    // Optimistic concurrency on every aggregate through PostgreSQL's xmin system column (no real column is added):
+    // an update or delete based on a stale read fails with DbUpdateConcurrencyException (409 through the unit of
+    // work) instead of silently overwriting what another request saved in between.
+    private static void MapConcurrencyTokens(ModelBuilder modelBuilder)
+    {
+        foreach (Type aggregate in modelBuilder.Model.GetEntityTypes()
+                     .Select(entityType => entityType.ClrType)
+                     .Where(type => type.IsAssignableTo(typeof(AggregateRoot))))
+        {
+            modelBuilder.Entity(aggregate)
+                .Property<uint>(ConcurrencyTokenProperty)
+                .HasColumnName("xmin")
+                .HasColumnType("xid")
+                .IsRowVersion();
+        }
+    }
+
+    // Safety net of the Notification pattern: a handler that forgot to check IsValid fails here instead of
+    // persisting an inconsistent aggregate, or of reporting success for a change that a rule rejected. Every tracked
+    // aggregate counts, unchanged ones included: a rejected change leaves the entity untouched but notified.
     private void EnsureNoInvalidAggregateIsSaved()
     {
         string[] invalid = [.. ChangeTracker.Entries<Entity>()
-            .Where(entry => entry.State is EntityState.Added or EntityState.Modified && !entry.Entity.IsValid)
+            .Where(entry => !entry.Entity.IsValid)
             .Select(entry => $"{entry.Entity.GetType().Name} {entry.Entity.Id}: {string.Join("; ", entry.Entity.Notifications)}")];
 
         if (invalid.Length > 0)

@@ -7,12 +7,14 @@ namespace Jobs.Abstractions;
 
 /// <summary>
 /// Base for recurring jobs: logs start, end and duration, never lets two executions overlap, and turns a
-/// failed <see cref="CommandResult"/> into a job failure so Hangfire retries it.
+/// failed <see cref="CommandResult"/> into a job failure, retried only when retrying can help.
 /// </summary>
 /// <remarks>
-/// Retries can be tuned per job with <c>[AutomaticRetry]</c> on the derived class.
+/// Declare the retries on the derived class with
+/// <c>[AutomaticRetry(Attempts = n, ExceptOn = new[] { typeof(PermanentJobFailureException) })]</c>: without
+/// <c>ExceptOn</c>, a job rejected for good would be retried anyway (an architecture test checks it).
 /// </remarks>
-public abstract class JobBase(ILogger logger) : IRecurringJob
+public abstract partial class JobBase(ILogger logger) : IRecurringJob
 {
     private const int ConcurrencyLockTimeoutInSeconds = 600;
 
@@ -25,20 +27,23 @@ public abstract class JobBase(ILogger logger) : IRecurringJob
     [DisableConcurrentExecution(ConcurrencyLockTimeoutInSeconds)]
     public async Task ExecuteAsync(CancellationToken cancellationToken)
     {
-        logger.LogInformation("Job {RecurringJobId} started", Id);
+        LogStarted(logger, Id);
 
         long startedAt = Stopwatch.GetTimestamp();
 
         await RunAsync(cancellationToken);
 
-        logger.LogInformation(
-            "Job {RecurringJobId} finished in {ElapsedMilliseconds:0.0} ms",
-            Id,
-            Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
+        LogFinished(logger, Id, Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds);
     }
 
     protected abstract Task RunAsync(CancellationToken cancellationToken);
 
-    /// <summary>Throws when the use case failed, so Hangfire records the failure and retries.</summary>
+    /// <summary>Throws when the use case failed, so Hangfire records the failure (and retries a transient one).</summary>
     protected void EnsureSuccess(CommandResult result) => result.ThrowIfFailed(Id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Job {RecurringJobId} started")]
+    private static partial void LogStarted(ILogger logger, string recurringJobId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Job {RecurringJobId} finished in {ElapsedMilliseconds:0.0} ms")]
+    private static partial void LogFinished(ILogger logger, string recurringJobId, double elapsedMilliseconds);
 }

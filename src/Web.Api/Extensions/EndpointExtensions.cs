@@ -2,12 +2,18 @@ using System.Reflection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using SharedKernel.Results;
 using Web.Api.Endpoints;
-using Web.Api.Infrastructure;
+using Web.Api.Idempotency;
 
 namespace Web.Api.Extensions;
 
 public static class EndpointExtensions
 {
+    /// <summary>
+    /// Prefix of every API endpoint (health checks, the jobs dashboard and the documentation stay outside it). The
+    /// version in the path lets a breaking v2 live next to v1 as another group.
+    /// </summary>
+    public const string ApiRoutePrefix = "api/v1";
+
     public static IServiceCollection AddEndpoints(this IServiceCollection services, Assembly assembly)
     {
         ServiceDescriptor[] serviceDescriptors = [.. assembly

@@ -1,11 +1,12 @@
 using SharedKernel.Notifications;
 using SharedKernel.Results;
+using Web.Api.Http;
 
 namespace Web.Api.Extensions;
 
 /// <summary>
 /// Turns a <see cref="CommandResult"/> into the HTTP response: the result itself is the body
-/// (<c>{ success, data, notifications }</c>) and the notifications decide the status code.
+/// (<c>{ success, data, notifications, traceId }</c>) and the notifications decide the status code.
 /// </summary>
 public static class CommandResultExtensions
 {
@@ -25,24 +26,44 @@ public static class CommandResultExtensions
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        // Typed as object so a CommandResult<T> passed here still serializes its Data.
-        return TypedResults.Json<object>(result, statusCode: GetStatusCode(result, successStatusCode));
+        return new CommandResultHttpResult(result, GetStatusCode(result, successStatusCode), location: null);
     }
 
-    public static IResult ToHttpResult<TData>(this CommandResult<TData> result, int successStatusCode = StatusCodes.Status200OK)
+    /// <summary>
+    /// 201 with the <c>Location</c> of the created resource, read from the endpoint named <paramref name="routeName"/>;
+    /// a failure is answered like any other.
+    /// </summary>
+    public static IResult ToCreatedHttpResult<TData>(
+        this CommandResult<TData> result,
+        HttpContext httpContext,
+        string routeName,
+        Func<TData, object> routeValues)
     {
         ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(httpContext);
+        ArgumentNullException.ThrowIfNull(routeValues);
 
-        return TypedResults.Json(result, statusCode: GetStatusCode(result, successStatusCode));
+        if (!result.Success)
+        {
+            return result.ToHttpResult();
+        }
+
+        string? location = httpContext.RequestServices.GetRequiredService<LinkGenerator>()
+            .GetPathByName(httpContext, routeName, routeValues(result.Data!));
+
+        return new CommandResultHttpResult(result, StatusCodes.Status201Created, location);
     }
 
-    public static int ToStatusCode(this IReadOnlyCollection<Notification> notifications)
+    private static int GetStatusCode(CommandResult result, int successStatusCode)
     {
-        ArgumentNullException.ThrowIfNull(notifications);
+        if (result.Success)
+        {
+            return successStatusCode;
+        }
 
         foreach ((NotificationType type, int statusCode) in StatusCodePrecedence)
         {
-            if (notifications.Any(notification => notification.Type == type))
+            if (result.Notifications.Any(notification => notification.Type == type))
             {
                 return statusCode;
             }
@@ -50,7 +71,4 @@ public static class CommandResultExtensions
 
         return StatusCodes.Status400BadRequest;
     }
-
-    private static int GetStatusCode(CommandResult result, int successStatusCode) =>
-        result.Success ? successStatusCode : result.Notifications.ToStatusCode();
 }

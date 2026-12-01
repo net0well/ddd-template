@@ -1,4 +1,5 @@
 using Application.Abstractions.Authentication;
+using Application.Abstractions.Data;
 using Application.Users;
 using Application.Users.Login;
 using Application.UnitTests.Abstractions;
@@ -94,10 +95,32 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
             new LoginUserCommand("john@example.com", Password),
             CancellationToken.None);
 
-        // Assert
+        // Assert: the session first, then the upgrade on its own
         result.Success.ShouldBeTrue();
         tracked.PasswordHash.ShouldBe("new-hash");
-        await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        await UnitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Handle_Should_StillLogIn_WhenAConcurrentLoginUpgradedTheHashFirst()
+    {
+        // Arrange
+        User user = ExistingUser();
+        var tracked = User.Create(user.Email, "John", "Doe", user.PasswordHash);
+        _writableUsers.GetByIdAsync(user.Id, Arg.Any<CancellationToken>()).Returns(tracked);
+        _passwordHasher.Verify(Password, user.PasswordHash).Returns(PasswordVerificationResult.SuccessRehashNeeded);
+        _passwordHasher.Hash(Password).Returns("new-hash");
+        UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(
+            _ => Task.FromResult(1),
+            _ => throw new DataConflictException("Changed by another request.", new InvalidOperationException()));
+
+        // Act
+        CommandResult<AccessTokensResponse> result = await _handler.Handle(
+            new LoginUserCommand("john@example.com", Password),
+            CancellationToken.None);
+
+        // Assert
+        result.Data.ShouldBe(new AccessTokensResponse("access-token", "refresh-token"));
     }
 
     private User ExistingUser()

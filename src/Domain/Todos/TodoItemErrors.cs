@@ -3,31 +3,43 @@ using SharedKernel.Notifications;
 namespace Domain.Todos;
 
 /// <summary>
-/// Notifications of the to-do feature. Keys follow <c>"TodoItems.{Reason}"</c>.
+/// Notifications of the to-do feature. Keys follow <c>"TodoItems.{Reason}"</c>; messages are for the end user.
 /// </summary>
 public static class TodoItemErrors
 {
     public static readonly Notification UserRequired = Notification.Validation(
         "TodoItems.UserRequired",
-        "A to-do item must belong to a user.");
+        "O item precisa pertencer a um usuário.");
 
     public static readonly Notification DescriptionRequired = Notification.Validation(
         "TodoItems.DescriptionRequired",
-        "The description is required.");
+        "A descrição é obrigatória.");
 
     public static readonly Notification DescriptionTooLong = Notification.Validation(
         "TodoItems.DescriptionTooLong",
-        $"The description must have at most {TodoItem.DescriptionMaxLength} characters.");
+        $"A descrição deve ter no máximo {TodoItem.DescriptionMaxLength} caracteres.");
 
     public static readonly Notification InvalidPriority = Notification.Validation(
         "TodoItems.InvalidPriority",
-        "The priority is not valid.");
+        "A prioridade informada não é válida.");
+
+    public static readonly Notification TooManyLabels = Notification.Validation(
+        "TodoItems.TooManyLabels",
+        $"Um item pode ter no máximo {TodoItem.MaxLabels} etiquetas.");
+
+    public static readonly Notification LabelRequired = Notification.Validation(
+        "TodoItems.LabelRequired",
+        "As etiquetas não podem ser vazias.");
+
+    public static readonly Notification LabelTooLong = Notification.Validation(
+        "TodoItems.LabelTooLong",
+        $"Cada etiqueta deve ter no máximo {TodoItem.LabelMaxLength} caracteres.");
 
     public static Notification NotFound(Guid todoItemId) => Notification.NotFound(
         "TodoItems.NotFound",
-        $"The to-do item with the Id = '{todoItemId}' was not found");
+        $"O item com Id = '{todoItemId}' não foi encontrado.");
 
     public static Notification AlreadyCompleted(Guid todoItemId) => Notification.BusinessRule(
         "TodoItems.AlreadyCompleted",
-        $"The todo item with Id = '{todoItemId}' is already completed.");
+        $"O item com Id = '{todoItemId}' já está concluído.");
 }

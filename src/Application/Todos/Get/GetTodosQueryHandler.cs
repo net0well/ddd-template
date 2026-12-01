@@ -23,19 +23,6 @@ internal sealed class GetTodosQueryHandler(ITodoItemsSearchableRepository todoIt
 
         PagedList<TodoItem> page = await todoItems.SearchAsync(criteria, cancellationToken);
 
-        return CommandResult.Ok(page.Map(ToResponse));
+        return CommandResult.Ok(page.Map(TodoItemMappings.ToResponse));
     }
-
-    private static TodoResponse ToResponse(TodoItem todoItem) => new()
-    {
-        Id = todoItem.Id,
-        UserId = todoItem.UserId,
-        Description = todoItem.Description,
-        DueDate = todoItem.DueDate,
-        Labels = [.. todoItem.Labels],
-        Priority = todoItem.Priority,
-        IsCompleted = todoItem.IsCompleted,
-        CreatedAt = todoItem.CreatedOnUtc,
-        CompletedAt = todoItem.CompletedAt
-    };
 }

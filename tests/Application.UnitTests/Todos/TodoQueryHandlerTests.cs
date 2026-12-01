@@ -1,3 +1,4 @@
+using Application.Todos;
 using Application.Todos.Get;
 using Application.Todos.GetById;
 using Application.UnitTests.Abstractions;
@@ -19,7 +20,7 @@ public sealed class TodoQueryHandlerTests : BaseHandlerTest
         var query = new GetTodoByIdQuery(Guid.CreateVersion7());
 
         // Act
-        CommandResult<Application.Todos.GetById.TodoResponse> result = await handler.Handle(query, CancellationToken.None);
+        CommandResult<TodoResponse> result = await handler.Handle(query, CancellationToken.None);
 
         // Assert
         result.Notifications.ShouldHaveSingleItem().ShouldBe(TodoItemErrors.NotFound(query.TodoItemId));
@@ -35,7 +36,7 @@ public sealed class TodoQueryHandlerTests : BaseHandlerTest
 
         // Act
         await handler.Handle(new GetTodoByIdQuery(todoItem.Id), CancellationToken.None);
-        CommandResult<Application.Todos.GetById.TodoResponse> result =
+        CommandResult<TodoResponse> result =
             await handler.Handle(new GetTodoByIdQuery(todoItem.Id), CancellationToken.None);
 
         // Assert
@@ -53,7 +54,7 @@ public sealed class TodoQueryHandlerTests : BaseHandlerTest
         var handler = new GetTodosQueryHandler(_todoItems, UserContext);
 
         // Act
-        CommandResult<PagedList<Application.Todos.Get.TodoResponse>> result = await handler.Handle(
+        CommandResult<PagedList<TodoResponse>> result = await handler.Handle(
             new GetTodosQuery("list", "priority", "desc", 1, 10),
             CancellationToken.None);
 

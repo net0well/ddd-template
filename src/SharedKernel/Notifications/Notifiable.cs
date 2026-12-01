@@ -40,6 +40,4 @@ public abstract class Notifiable
             _notifications.AddRange(notifiable.Notifications);
         }
     }
-
-    public void ClearNotifications() => _notifications.Clear();
 }
