@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json;
 using Infrastructure.Database;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -18,9 +17,11 @@ namespace Infrastructure.Outbox;
 /// <remarks>
 /// The rows stay locked while the handlers run and are released by the commit, or by the database if the
 /// process dies. Each handler runs in its own DI scope (its own DbContext), so a handler that fails halfway can
-/// never leak its changes into another handler's save, and it is cancelled after
-/// <see cref="OutboxOptions.HandlerTimeoutInSeconds"/>, so a stuck handler cannot hold the rows forever. Anything a
-/// handler throws, timeouts included, is a failed attempt of that message only: it never aborts the batch.
+/// never leak its changes into another handler's save. After <see cref="OutboxOptions.HandlerTimeoutInSeconds"/> the
+/// token of a handler is cancelled: a handler that observes it fails that attempt, but nothing stops one that ignores
+/// it, which keeps the rows locked until it returns. Anything a handler throws, timeouts included, is a failed attempt
+/// of that message only: it never aborts the batch. Nor does the host stopping: no new message starts, the message
+/// being delivered stays pending without counting an attempt, and what the batch completed is saved.
 /// </remarks>
 internal sealed partial class OutboxBatchProcessor(
     ApplicationDbContext context,
@@ -47,12 +48,16 @@ internal sealed partial class OutboxBatchProcessor(
 
     private static readonly ActivitySource ActivitySource = new(OutboxDiagnostics.ActivitySourceName);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan UnknownEventTypeRetryDelay = TimeSpan.FromMinutes(1);
 
     private readonly OutboxOptions _options = options.Value;
 
     /// <returns>How many messages were claimed.</returns>
     public async Task<int> ProcessAsync(CancellationToken cancellationToken)
     {
+        // EF Core requires the execution strategy around a user transaction, but it does not make retries safe:
+        // connection retries (EnableRetryOnFailure) are not supported here. A retrying strategy would replay the batch
+        // on this same DbContext, which still tracks the messages as the failed attempt left them.
         IExecutionStrategy strategy = context.Database.CreateExecutionStrategy();
 
         return await strategy.ExecuteAsync(ProcessBatchAsync, cancellationToken);
@@ -121,11 +126,29 @@ internal sealed partial class OutboxBatchProcessor(
 
         foreach (OutboxMessage message in messages)
         {
-            await DeliverAsync(message, consumed, handlersByEventType, utcNow, cancellationToken);
+            // The host is stopping: no new delivery starts; the rest of the batch stays pending for the next start.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                break;
+            }
+
+            try
+            {
+                await DeliverAsync(message, consumed, handlersByEventType, utcNow, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                // A handler interrupted by the shutdown did not fail: the message stays pending as it was, without
+                // counting an attempt, and the handlers that completed keep their consumer rows (saved below).
+                LogDeliveryInterrupted(logger, message.Id);
+                break;
+            }
         }
 
-        await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        // Not cancellable: once handlers have run, what they did must be recorded even while the host stops, or
+        // they would run again after the restart (a second welcome e-mail...).
+        await context.SaveChangesAsync(CancellationToken.None);
+        await transaction.CommitAsync(CancellationToken.None);
 
         return messages.Count;
     }
@@ -143,15 +166,18 @@ internal sealed partial class OutboxBatchProcessor(
         {
             domainEvent = serializer.Deserialize(message.Type, message.Content);
         }
-        catch (JsonException exception)
+        catch (Exception exception)
         {
-            DeadLetter(message, utcNow, $"Invalid content: {exception.Message}");
+            // Not only JsonException: System.Text.Json throws NotSupportedException or InvalidOperationException for a
+            // type it cannot build. No retry can fix the content, and an exception escaping here would roll back the
+            // batch without counting an attempt: this message would then block every batch for good.
+            DeadLetter(message, utcNow, $"Invalid content ({exception.GetType().Name}): {exception.Message}");
             return;
         }
 
         if (domainEvent is null)
         {
-            DeadLetter(message, utcNow, $"Unknown event type '{message.Type}'.");
+            HandleUnknownEventType(message, utcNow);
             return;
         }
 
@@ -229,6 +255,9 @@ internal sealed partial class OutboxBatchProcessor(
                 continue;
             }
 
+            // The host is stopping: the handlers left run after the restart.
+            cancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 await InvokeHandlerAsync(domainEvent, index, cancellationToken);
@@ -278,6 +307,27 @@ internal sealed partial class OutboxBatchProcessor(
         }
     }
 
+    // During a rolling deploy, an instance still on the previous version can claim an event that only the new version
+    // knows. It leaves the message to an instance that knows it, without counting an attempt, and gives up only once the
+    // message is older than the grace period, when every instance should run the new version.
+    private void HandleUnknownEventType(OutboxMessage message, DateTime utcNow)
+    {
+        if (utcNow - message.OccurredOnUtc >= TimeSpan.FromMinutes(_options.UnknownEventTypeGracePeriodInMinutes))
+        {
+            DeadLetter(message, utcNow, $"Unknown event type '{message.Type}'.");
+            return;
+        }
+
+        DateTime nextAttemptOnUtc = utcNow + UnknownEventTypeRetryDelay;
+
+        message.NextAttemptOnUtc = nextAttemptOnUtc;
+        message.Error =
+            $"Unknown event type '{message.Type}': retried until the message is " +
+            $"{_options.UnknownEventTypeGracePeriodInMinutes} minute(s) old.";
+
+        LogUnknownEventTypeRetried(logger, message.Id, message.Type, nextAttemptOnUtc);
+    }
+
     private void DeadLetter(OutboxMessage message, DateTime utcNow, string error)
     {
         message.DeadLetteredOnUtc = utcNow;
@@ -286,6 +336,16 @@ internal sealed partial class OutboxBatchProcessor(
 
         LogDeadLetter(logger, message.Id, message.Type, message.Attempts, error);
     }
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "Outbox message {OutboxMessageId} has the unknown event type {Type}; it is retried at {NextAttemptOnUtc}")]
+    private static partial void LogUnknownEventTypeRetried(ILogger logger, Guid outboxMessageId, string type, DateTime nextAttemptOnUtc);
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "Outbox delivery of message {OutboxMessageId} was interrupted by the shutdown; it stays pending")]
+    private static partial void LogDeliveryInterrupted(ILogger logger, Guid outboxMessageId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Outbox handler {Handler} failed for message {OutboxMessageId}")]
     private static partial void LogHandlerFailed(ILogger logger, Exception exception, string handler, Guid outboxMessageId);

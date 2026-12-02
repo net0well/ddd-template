@@ -35,12 +35,23 @@ internal sealed class ApplicationDbContext(
     /// <summary>
     /// Saves the changes and, in the same transaction, the domain events they raised as outbox messages.
     /// </summary>
-    public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// The other async overload delegates to this one, and the synchronous ones to <see cref="SaveChanges(bool)"/>:
+    /// overriding these two puts every save under the same rules.
+    /// </remarks>
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        EnsureNoInvalidAggregateIsSaved();
-        AddDomainEventsToOutbox();
+        PrepareSave();
 
-        return base.SaveChangesAsync(cancellationToken);
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <inheritdoc cref="SaveChangesAsync(bool, CancellationToken)"/>
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        PrepareSave();
+
+        return base.SaveChanges(acceptAllChangesOnSuccess);
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -87,6 +98,12 @@ internal sealed class ApplicationDbContext(
                 .HasColumnType("xid")
                 .IsRowVersion();
         }
+    }
+
+    private void PrepareSave()
+    {
+        EnsureNoInvalidAggregateIsSaved();
+        AddDomainEventsToOutbox();
     }
 
     // Safety net of the Notification pattern: a handler that forgot to check IsValid fails here instead of

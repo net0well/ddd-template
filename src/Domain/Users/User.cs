@@ -59,7 +59,7 @@ public sealed class User : AggregateRoot, IAuditable
 
         if (user.IsValid)
         {
-            user.Raise(new UserRegisteredDomainEvent(user.Id, email.Value));
+            user.Raise(new UserRegisteredDomainEvent(user.Id));
         }
 
         return user;

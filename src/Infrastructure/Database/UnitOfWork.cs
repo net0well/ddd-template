@@ -38,7 +38,11 @@ internal sealed class UnitOfWork(ApplicationDbContext context) : IUnitOfWork, II
             return await operation(cancellationToken);
         }
 
-        // Going through the execution strategy keeps this correct if connection retries are enabled.
+        // EF Core requires the execution strategy around a user transaction, but this unit of work does not support
+        // connection retries (EnableRetryOnFailure) as written. A retrying strategy replays the delegate on the same
+        // DbContext, which keeps the state of the failed attempt: what was saved before the failure is tracked as
+        // unchanged and its domain events have already left the aggregates, so the replay would commit only part of
+        // the use case. Supporting retries needs a fresh DbContext (and a fresh run of the use case) per attempt.
         IExecutionStrategy strategy = context.Database.CreateExecutionStrategy();
 
         try

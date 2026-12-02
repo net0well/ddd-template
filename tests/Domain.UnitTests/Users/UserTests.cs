@@ -13,7 +13,7 @@ public sealed class UserTests
         // Assert
         user.IsValid.ShouldBeTrue();
         user.Roles.ShouldBe([Role.Member]);
-        user.DomainEvents.ShouldHaveSingleItem().ShouldBe(new UserRegisteredDomainEvent(user.Id, "john@example.com"));
+        user.DomainEvents.ShouldHaveSingleItem().ShouldBe(new UserRegisteredDomainEvent(user.Id));
     }
 
     [Fact]

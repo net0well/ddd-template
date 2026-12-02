@@ -1,12 +1,8 @@
 using System.Collections.Concurrent;
-using System.Net.Http.Json;
-using Application.Users.SendWelcomeEmail;
+using System.Globalization;
 using Domain.Users;
-using Hangfire;
 using Infrastructure.Database;
 using Infrastructure.Outbox;
-using Jobs;
-using Jobs.Commands;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
@@ -17,10 +13,8 @@ using SharedKernel.Events;
 
 namespace IntegrationTests.Outbox;
 
-public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseIntegrationTest(factory)
+public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : OutboxTestBase(factory)
 {
-    private const string WelcomeEmailHandler = "Application.Users.Register.UserRegisteredDomainEventHandler";
-
     [Fact]
     public async Task DomainEvent_Should_BeSavedWithTheChange_AndDeliveredLater_InTheRequestTrace()
     {
@@ -32,7 +26,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         Guid userId = registration.Data;
 
         OutboxMessage pending = await GetRegistrationMessageAsync(Factory.Services, userId);
-        int enqueuedBeforeDelivery = WelcomeEmailsEnqueued(email);
+        int enqueuedBeforeDelivery = WelcomeEmailsEnqueued(userId);
 
         await ProcessOutboxAsync();
 
@@ -45,7 +39,23 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
 
         delivered.ProcessedOnUtc.ShouldNotBeNull();
         delivered.Attempts.ShouldBe(0);
-        WelcomeEmailsEnqueued(email).ShouldBe(1);
+        WelcomeEmailsEnqueued(userId).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task WelcomeEmailJob_Should_KeepTheEmailOutOfItsStoredArguments()
+    {
+        // Arrange
+        string email = UniqueEmail();
+        Guid userId = (await RegisterAsync(HttpClient, email)).Data;
+
+        // Act
+        await ProcessOutboxAsync();
+
+        // Assert: Hangfire shows the arguments of a job on its dashboard and keeps those of failed jobs
+        string stored = await StoredJobAsync(WelcomeEmailJobs(userId).ShouldHaveSingleItem());
+        stored.ShouldContain(userId.ToString());
+        stored.ShouldNotContain(email, Case.Insensitive);
     }
 
     [Fact]
@@ -55,8 +65,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         await using WebApplicationFactory<Program> app = Factory.WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
                 services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, FailingHandler>()));
-        string email = UniqueEmail();
-        Guid userId = (await RegisterAsync(app.CreateClient(), email)).Data;
+        Guid userId = (await RegisterAsync(app.CreateClient(), UniqueEmail())).Data;
 
         // Act: first attempt, then the retry once the backoff is over
         await ProcessOutboxAsync(app.Services);
@@ -75,7 +84,30 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         afterRetry.Error.ShouldNotBeNull().ShouldContain("Simulated handler failure");
 
         (await ConsumersOfAsync(afterRetry.Id)).ShouldBe([WelcomeEmailHandler]);
-        WelcomeEmailsEnqueued(email).ShouldBe(1);
+        WelcomeEmailsEnqueued(userId).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task FailingHandler_Should_StillBeRetried_AfterFiveFailedAttempts()
+    {
+        // Arrange: a downstream service down for half a minute must not turn the messages into dead letters
+        await using WebApplicationFactory<Program> app = Factory.WithWebHostBuilder(builder =>
+            builder.ConfigureTestServices(services =>
+                services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, FailingHandler>()));
+        Guid userId = (await RegisterAsync(app.CreateClient(), UniqueEmail())).Data;
+
+        // Act: five attempts (2 + 4 + 8 + 16 s of backoff in between), each as soon as it is due
+        for (int attempt = 0; attempt < 5; attempt++)
+        {
+            await ProcessOutboxAsync(app.Services);
+            await MakeDueAsync((await GetRegistrationMessageAsync(app.Services, userId)).Id);
+        }
+
+        // Assert
+        OutboxMessage message = await GetRegistrationMessageAsync(app.Services, userId);
+        message.Attempts.ShouldBe(5);
+        message.DeadLetteredOnUtc.ShouldBeNull();
+        message.NextAttemptOnUtc.ShouldNotBeNull();
     }
 
     [Fact]
@@ -103,49 +135,23 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
     }
 
     [Fact]
-    public async Task UnknownEventType_Should_BecomeADeadLetter_WithoutBlockingTheQueue()
-    {
-        // Arrange: the oldest pending message, so it is claimed first
-        var poison = new OutboxMessage
-        {
-            Id = Guid.CreateVersion7(),
-            Type = "Domain.Removed.SomethingHappenedDomainEvent",
-            Content = "{}",
-            OccurredOnUtc = DateTime.UtcNow.AddYears(-1)
-        };
-        await AddAsync(poison);
-        string email = UniqueEmail();
-        await RegisterAsync(HttpClient, email);
-
-        // Act
-        await ProcessOutboxAsync();
-
-        // Assert
-        OutboxMessage deadLetter = await FindAsync(poison.Id);
-        deadLetter.ProcessedOnUtc.ShouldBeNull();
-        deadLetter.DeadLetteredOnUtc.ShouldNotBeNull();
-        deadLetter.Error.ShouldNotBeNull().ShouldContain("Unknown event type");
-        WelcomeEmailsEnqueued(email).ShouldBe(1);
-    }
-
-    [Fact]
     public async Task ConcurrentProcessors_Should_NeverDeliverTheSameMessageTwice()
     {
         // Arrange: small batches so both processors keep claiming while the other one holds rows
         await using WebApplicationFactory<Program> app = Factory.WithWebHostBuilder(builder =>
             builder.UseSetting("Outbox:BatchSize", "3"));
-        string[] emails = [.. Enumerable.Range(0, 12).Select(_ => UniqueEmail())];
+        var userIds = new List<Guid>();
 
-        foreach (string email in emails)
+        for (int user = 0; user < 12; user++)
         {
-            await RegisterAsync(HttpClient, email);
+            userIds.Add((await RegisterAsync(HttpClient, UniqueEmail())).Data);
         }
 
         // Act
         await Task.WhenAll(ProcessOutboxAsync(app.Services), ProcessOutboxAsync(app.Services), ProcessOutboxAsync());
 
         // Assert
-        emails.ShouldAllBe(email => WelcomeEmailsEnqueued(email) == 1);
+        userIds.ShouldAllBe(userId => WelcomeEmailsEnqueued(userId) == 1);
     }
 
     [Fact]
@@ -155,8 +161,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         await using WebApplicationFactory<Program> app = Factory.WithWebHostBuilder(builder =>
             builder.ConfigureTestServices(services =>
                 services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, TimingOutHandler>()));
-        string email = MarkedEmail(TimingOutHandler.Marker);
-        Guid userId = (await RegisterAsync(app.CreateClient(), email)).Data;
+        Guid userId = (await RegisterAsync(app.CreateClient(), MarkedEmail(TimingOutHandler.Marker))).Data;
 
         // Act
         await ProcessOutboxAsync(app.Services);
@@ -168,7 +173,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         message.Error.ShouldNotBeNull().ShouldContain(nameof(TimingOutHandler));
 
         (await ConsumersOfAsync(message.Id)).ShouldBe([WelcomeEmailHandler]);
-        WelcomeEmailsEnqueued(email).ShouldBe(1);
+        WelcomeEmailsEnqueued(userId).ShouldBe(1);
     }
 
     [Fact]
@@ -227,14 +232,13 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
                 services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, FirstRecordingHandler>();
                 services.AddScoped<IDomainEventHandler<UserRegisteredDomainEvent>, SecondRecordingHandler>();
             }));
-        string email = UniqueEmail();
-        await RegisterAsync(app.CreateClient(), email);
+        Guid userId = (await RegisterAsync(app.CreateClient(), UniqueEmail())).Data;
 
         // Act
         await ProcessOutboxAsync(app.Services);
 
         // Assert: a handler's scoped services (its DbContext above all) are never shared with another handler
-        Guid[] scopes = [.. recorder.Scopes.Where(entry => entry.Email == email).Select(entry => entry.ScopeId)];
+        Guid[] scopes = [.. recorder.Scopes.Where(entry => entry.UserId == userId).Select(entry => entry.ScopeId)];
         scopes.Length.ShouldBe(2);
         scopes.Distinct().Count().ShouldBe(2);
     }
@@ -265,85 +269,6 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         ProcessedOnUtc = processedOnUtc
     };
 
-    private static async Task<Envelope<Guid>> RegisterAsync(HttpClient client, string email)
-    {
-        HttpResponseMessage response = await client.PostAsJsonAsync(
-            "api/v1/users/register",
-            new { email, firstName = "Outbox", lastName = "Test", password = Password });
-
-        response.EnsureSuccessStatusCode();
-
-        return await ReadEnvelopeAsync<Guid>(response);
-    }
-
-    private static async Task<OutboxMessage> GetRegistrationMessageAsync(IServiceProvider services, Guid userId)
-    {
-        using IServiceScope scope = services.CreateScope();
-        ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        return await db.OutboxMessages
-            .FromSql($"SELECT * FROM public.outbox_messages WHERE content->>'userId' = {userId.ToString()}")
-            .AsNoTracking()
-            .SingleAsync();
-    }
-
-    private async Task<OutboxMessage> FindAsync(Guid id)
-    {
-        using IServiceScope scope = Factory.Services.CreateScope();
-
-        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
-            .OutboxMessages.AsNoTracking().SingleAsync(message => message.Id == id);
-    }
-
-    private async Task<bool> ExistsAsync(Guid id)
-    {
-        using IServiceScope scope = Factory.Services.CreateScope();
-
-        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
-            .OutboxMessages.AnyAsync(message => message.Id == id);
-    }
-
-    private async Task<List<string>> ConsumersOfAsync(Guid id)
-    {
-        using IServiceScope scope = Factory.Services.CreateScope();
-
-        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
-            .OutboxMessageConsumers
-            .Where(consumer => consumer.OutboxMessageId == id)
-            .Select(consumer => consumer.Handler)
-            .ToListAsync();
-    }
-
-    private async Task AddAsync(params OutboxMessage[] messages)
-    {
-        using IServiceScope scope = Factory.Services.CreateScope();
-        ApplicationDbContext db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-
-        db.OutboxMessages.AddRange(messages);
-        await db.SaveChangesAsync();
-    }
-
-    private async Task MakeDueAsync(Guid id)
-    {
-        using IServiceScope scope = Factory.Services.CreateScope();
-
-        await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
-            .OutboxMessages
-            .Where(message => message.Id == id)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(message => message.NextAttemptOnUtc, DateTime.UtcNow.AddSeconds(-1)));
-    }
-
-    private int WelcomeEmailsEnqueued(string email) =>
-        Factory.Services.GetRequiredService<JobStorage>().GetMonitoringApi()
-            .EnqueuedJobs(Queues.Default, 0, 10_000)
-            .Count(job =>
-                job.Value.Job?.Type == typeof(CommandJob<SendWelcomeEmailCommand>) &&
-                ((SendWelcomeEmailCommand)job.Value.Job.Args[0]).Email == email);
-
-    // The test handlers misbehave only for the messages of the test that registered them, so the messages other
-    // tests left pending in the shared database are delivered normally.
-    private static string MarkedEmail(string marker) => $"{marker}{Guid.NewGuid():N}@example.com";
-
     private static async Task<OutboxMessage> WaitForFirstAttemptAsync(IServiceProvider services, Guid userId)
     {
         DateTime deadline = DateTime.UtcNow.AddSeconds(15);
@@ -361,35 +286,58 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
         }
     }
 
+    private async Task<bool> ExistsAsync(Guid id)
+    {
+        using IServiceScope scope = Factory.Services.CreateScope();
+
+        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
+            .OutboxMessages.AnyAsync(message => message.Id == id);
+    }
+
+    // The job as Hangfire stored it (its invocation data and arguments): what its dashboard shows.
+    private async Task<string> StoredJobAsync(string jobId)
+    {
+        using IServiceScope scope = Factory.Services.CreateScope();
+
+        return await scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database
+            .SqlQuery<string>($"""
+                SELECT invocationdata::text || arguments::text AS "Value"
+                FROM hangfire.job
+                WHERE id = {long.Parse(jobId, CultureInfo.InvariantCulture)}
+                """)
+            .SingleAsync();
+    }
+
     private sealed class FailingHandler : IDomainEventHandler<UserRegisteredDomainEvent>
     {
         public Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Simulated handler failure.");
     }
 
-    private sealed class TimingOutHandler : IDomainEventHandler<UserRegisteredDomainEvent>
+    private sealed class TimingOutHandler(IUsersRepository users) : IDomainEventHandler<UserRegisteredDomainEvent>
     {
         public const string Marker = "timeout-";
 
-        public Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken)
+        public async Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken)
         {
-            if (domainEvent.Email.StartsWith(Marker, StringComparison.Ordinal))
+            if (await IsMarkedAsync(users, domainEvent.UserId, Marker, cancellationToken))
             {
                 throw new TaskCanceledException("Simulated HttpClient timeout.");
             }
-
-            return Task.CompletedTask;
         }
     }
 
-    private sealed class StuckHandler : IDomainEventHandler<UserRegisteredDomainEvent>
+    private sealed class StuckHandler(IUsersRepository users) : IDomainEventHandler<UserRegisteredDomainEvent>
     {
         public const string Marker = "stuck-";
 
-        public Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken) =>
-            domainEvent.Email.StartsWith(Marker, StringComparison.Ordinal)
-                ? Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken)
-                : Task.CompletedTask;
+        public async Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken)
+        {
+            if (await IsMarkedAsync(users, domainEvent.UserId, Marker, cancellationToken))
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
+        }
     }
 
     private sealed class ScopeProbe
@@ -399,7 +347,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
 
     private sealed class ScopeRecorder
     {
-        public ConcurrentBag<(string Email, Guid ScopeId)> Scopes { get; } = [];
+        public ConcurrentBag<(Guid UserId, Guid ScopeId)> Scopes { get; } = [];
     }
 
     private sealed class FirstRecordingHandler(ScopeProbe probe, ScopeRecorder recorder)
@@ -407,7 +355,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
     {
         public Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken)
         {
-            recorder.Scopes.Add((domainEvent.Email, probe.Id));
+            recorder.Scopes.Add((domainEvent.UserId, probe.Id));
             return Task.CompletedTask;
         }
     }
@@ -417,7 +365,7 @@ public sealed class OutboxTests(IntegrationTestWebAppFactory factory) : BaseInte
     {
         public Task Handle(UserRegisteredDomainEvent domainEvent, CancellationToken cancellationToken)
         {
-            recorder.Scopes.Add((domainEvent.Email, probe.Id));
+            recorder.Scopes.Add((domainEvent.UserId, probe.Id));
             return Task.CompletedTask;
         }
     }

@@ -20,13 +20,13 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
         string email = UniqueEmail();
 
         // Act
-        CommandResult result = await RegisterInTransactionAsync(email, fail: true);
+        (CommandResult result, Guid userId) = await RegisterInTransactionAsync(email, fail: true);
         await ProcessOutboxAsync();
 
         // Assert
         result.Success.ShouldBeFalse();
         (await UserExistsAsync(email)).ShouldBeFalse();
-        WelcomeEmailWasEnqueued(email).ShouldBeFalse();
+        WelcomeEmailWasEnqueued(userId).ShouldBeFalse();
     }
 
     [Fact]
@@ -36,13 +36,13 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
         string email = UniqueEmail();
 
         // Act
-        CommandResult result = await RegisterInTransactionAsync(email, fail: false);
+        (CommandResult result, Guid userId) = await RegisterInTransactionAsync(email, fail: false);
         await ProcessOutboxAsync();
 
         // Assert
         result.Success.ShouldBeTrue();
         (await UserExistsAsync(email)).ShouldBeTrue();
-        WelcomeEmailWasEnqueued(email).ShouldBeTrue();
+        WelcomeEmailWasEnqueued(userId).ShouldBeTrue();
     }
 
     [Fact]
@@ -109,21 +109,24 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
         return (userId, todoItem.Id);
     }
 
-    private async Task<CommandResult> RegisterInTransactionAsync(string email, bool fail)
+    private async Task<(CommandResult Result, Guid UserId)> RegisterInTransactionAsync(string email, bool fail)
     {
         using IServiceScope scope = Factory.Services.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
         IUsersRepository users = scope.ServiceProvider.GetRequiredService<IUsersRepository>();
+        var user = User.Create(Email.Create(email), "Unit", "OfWork", "hash");
 
-        return await unitOfWork.ExecuteInTransactionAsync(async cancellationToken =>
+        CommandResult result = await unitOfWork.ExecuteInTransactionAsync(async cancellationToken =>
         {
-            users.Add(User.Create(Email.Create(email), "Unit", "OfWork", "hash"));
+            users.Add(user);
             await unitOfWork.SaveChangesAsync(cancellationToken);
 
             return fail
                 ? CommandResult.Fail(Notification.BusinessRule("Test.ForcedFailure", "Rolls the transaction back."))
                 : CommandResult.Ok();
         });
+
+        return (result, user.Id);
     }
 
     private async Task<bool> UserExistsAsync(string email)
@@ -134,10 +137,10 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
             .ExistsByEmailAsync(Email.Create(email));
     }
 
-    private bool WelcomeEmailWasEnqueued(string email) =>
+    private bool WelcomeEmailWasEnqueued(Guid userId) =>
         Factory.Services.GetRequiredService<JobStorage>().GetMonitoringApi()
             .EnqueuedJobs(Queues.Default, 0, 1000)
             .Any(job =>
                 job.Value.Job?.Type == typeof(CommandJob<SendWelcomeEmailCommand>) &&
-                ((SendWelcomeEmailCommand)job.Value.Job.Args[0]).Email == email);
+                ((SendWelcomeEmailCommand)job.Value.Job.Args[0]).UserId == userId);
 }

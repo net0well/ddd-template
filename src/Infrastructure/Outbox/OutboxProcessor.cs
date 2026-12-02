@@ -47,7 +47,8 @@ internal sealed partial class OutboxProcessor(
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Host shutting down; unfinished batches roll back and are delivered after the restart.
+            // Host shutting down. The batch in progress has saved what it completed (see OutboxBatchProcessor); the
+            // messages it did not finish stay pending and are delivered after the restart.
         }
     }
 

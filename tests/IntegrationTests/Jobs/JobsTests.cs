@@ -20,7 +20,7 @@ public sealed class JobsTests(IntegrationTestWebAppFactory factory) : BaseIntegr
         string email = UniqueEmail();
 
         // Act
-        await RegisterUserAsync(email);
+        Guid userId = await RegisterUserAsync(email);
         await ProcessOutboxAsync();
 
         // Assert
@@ -30,7 +30,7 @@ public sealed class JobsTests(IntegrationTestWebAppFactory factory) : BaseIntegr
         enqueued.ShouldContain(job =>
             job.Value.Job != null &&
             job.Value.Job.Type == typeof(CommandJob<SendWelcomeEmailCommand>) &&
-            ((SendWelcomeEmailCommand)job.Value.Job.Args[0]).Email == email);
+            ((SendWelcomeEmailCommand)job.Value.Job.Args[0]).UserId == userId);
     }
 
     [Fact]

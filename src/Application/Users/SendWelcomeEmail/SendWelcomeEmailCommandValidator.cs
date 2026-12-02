@@ -7,6 +7,5 @@ internal sealed class SendWelcomeEmailCommandValidator : AbstractValidator<SendW
     public SendWelcomeEmailCommandValidator()
     {
         RuleFor(c => c.UserId).NotEmpty();
-        RuleFor(c => c.Email).NotEmpty().EmailAddress();
     }
 }

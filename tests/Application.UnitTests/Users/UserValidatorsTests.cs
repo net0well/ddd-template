@@ -2,6 +2,7 @@ using Application.Users;
 using Application.Users.Login;
 using Application.Users.Refresh;
 using Application.Users.Register;
+using Application.Users.SendWelcomeEmail;
 using FluentValidation.TestHelper;
 
 namespace Application.UnitTests.Users;
@@ -57,5 +58,20 @@ public sealed class UserValidatorsTests
             new RefreshTokenCommand(new string('a', RefreshTokenCommandValidator.MaxLength + 1)));
 
         result.ShouldHaveValidationErrorFor(c => c.RefreshToken);
+    }
+
+    [Fact]
+    public void SendWelcomeEmailValidator_Should_RequireTheUserId()
+    {
+        // Arrange
+        var validator = new SendWelcomeEmailCommandValidator();
+
+        // Act
+        TestValidationResult<SendWelcomeEmailCommand> withoutId = validator.TestValidate(new SendWelcomeEmailCommand(Guid.Empty));
+        TestValidationResult<SendWelcomeEmailCommand> withId = validator.TestValidate(new SendWelcomeEmailCommand(Guid.CreateVersion7()));
+
+        // Assert
+        withoutId.ShouldHaveValidationErrorFor(c => c.UserId);
+        withId.ShouldNotHaveAnyValidationErrors();
     }
 }

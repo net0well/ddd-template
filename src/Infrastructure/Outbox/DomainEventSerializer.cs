@@ -16,14 +16,29 @@ namespace Infrastructure.Outbox;
 /// </remarks>
 internal sealed class DomainEventSerializer : IInjectSingleton
 {
-    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
+    // Strict reading: content written before an event changed shape (a property renamed or removed) fails instead
+    // of being delivered with a default value, such as Guid.Empty for an id. Unknown properties are still ignored,
+    // so removing a property from an event keeps the pending messages readable.
+    private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true
+    };
 
     private readonly Dictionary<Type, string> _namesByType = [];
     private readonly Dictionary<string, Type> _typesByName = new(StringComparer.Ordinal);
 
+    /// <summary>Knows the events of the Domain assembly.</summary>
     public DomainEventSerializer()
+        : this([typeof(User).Assembly])
     {
-        foreach (Type type in typeof(User).Assembly.GetTypes()
+    }
+
+    /// <summary>Knows the events of the given assemblies; tests add their own events this way.</summary>
+    internal DomainEventSerializer(IEnumerable<Assembly> assemblies)
+    {
+        foreach (Type type in assemblies
+                     .SelectMany(assembly => assembly.GetTypes())
                      .Where(type => type is { IsClass: true, IsAbstract: false } && type.IsAssignableTo(typeof(IDomainEvent))))
         {
             string name = type.GetCustomAttribute<DomainEventNameAttribute>()?.Name ?? type.FullName!;
@@ -48,10 +63,20 @@ internal sealed class DomainEventSerializer : IInjectSingleton
             JsonSerializer.Serialize(domainEvent, type, Options));
     }
 
-    /// <returns><see langword="null"/> when the type is unknown (renamed or removed event).</returns>
-    /// <exception cref="JsonException">The content does not match the type.</exception>
-    public IDomainEvent? Deserialize(string type, string content) =>
-        _typesByName.TryGetValue(type, out Type? eventType)
-            ? (IDomainEvent?)JsonSerializer.Deserialize(content, eventType, Options)
-            : null;
+    /// <returns>
+    /// <see langword="null"/> when the type is unknown: removed, or added by a newer version of the application.
+    /// </returns>
+    /// <exception cref="JsonException">The content does not match the type, or lacks one of its values.</exception>
+    /// <exception cref="NotSupportedException">The type cannot be built from JSON (no usable constructor).</exception>
+    /// <exception cref="InvalidOperationException">The constructor of the type does not match its properties.</exception>
+    public IDomainEvent? Deserialize(string type, string content)
+    {
+        if (!_typesByName.TryGetValue(type, out Type? eventType))
+        {
+            return null;
+        }
+
+        return (IDomainEvent?)JsonSerializer.Deserialize(content, eventType, Options)
+            ?? throw new JsonException($"The content of a '{type}' event is null.");
+    }
 }
