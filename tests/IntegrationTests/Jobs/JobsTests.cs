@@ -130,7 +130,7 @@ public sealed partial class JobsTests(IntegrationTestWebAppFactory factory) : Ba
     // Enqueued only: the shared factory runs no Hangfire server.
     private string EnqueueJob() =>
         Factory.Services.GetRequiredService<IJobScheduler>()
-            .Enqueue(new SendWelcomeEmailCommand(Guid.CreateVersion7(), UniqueEmail()));
+            .Enqueue(new SendWelcomeEmailCommand(Guid.CreateVersion7()));
 
     private string? GetJobState(string jobId)
     {

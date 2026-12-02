@@ -81,7 +81,7 @@ public sealed class JobObservabilityTests(IntegrationTestWebAppFactory factory) 
         });
 
         string jobId = app.Services.GetRequiredService<IJobScheduler>()
-            .Enqueue(new SendWelcomeEmailCommand(Guid.Empty, "not-an-email"));
+            .Enqueue(new SendWelcomeEmailCommand(Guid.Empty));
 
         await WaitForStateAsync(app.Services.GetRequiredService<JobStorage>(), jobId, "Failed");
 
