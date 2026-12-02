@@ -1,15 +1,15 @@
-using SharedKernel.Persistence;
-
 namespace Domain.Users;
 
 /// <summary>
-/// Write side of <see cref="RefreshToken"/>. No searchable side: tokens are only read in order to change them.
+/// Repository of the <see cref="RefreshToken"/> aggregate. Never saves: the unit of work commits what changed, except
+/// for <see cref="DeleteExpiredAsync"/>.
 /// </summary>
-public interface IRefreshTokensWritableRepository : IWritableRepository
+public interface IRefreshTokensRepository
 {
+    /// <summary>Loads the token. What its methods change is saved by the unit of work.</summary>
     Task<RefreshToken?> GetByTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default);
 
-    /// <summary>Tokens of the user that are neither revoked nor expired.</summary>
+    /// <summary>Loads the tokens of the user that are neither revoked nor expired.</summary>
     Task<IReadOnlyList<RefreshToken>> GetActiveByUserIdAsync(
         Guid userId,
         DateTime utcNow,

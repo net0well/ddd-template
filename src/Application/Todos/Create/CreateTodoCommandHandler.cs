@@ -8,8 +8,8 @@ using SharedKernel.Results;
 namespace Application.Todos.Create;
 
 internal sealed class CreateTodoCommandHandler(
-    ITodoItemsWritableRepository todoItems,
-    IUsersSearchableRepository users,
+    ITodoItemsRepository todoItems,
+    IUsersRepository users,
     IUnitOfWork unitOfWork,
     IUserContext userContext)
     : ICommandHandler<CreateTodoCommand, Guid>

@@ -12,9 +12,8 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
 {
     private const string Password = "Password123";
 
-    private readonly IUsersSearchableRepository _users = Substitute.For<IUsersSearchableRepository>();
-    private readonly IUsersWritableRepository _writableUsers = Substitute.For<IUsersWritableRepository>();
-    private readonly IRefreshTokensWritableRepository _refreshTokens = Substitute.For<IRefreshTokensWritableRepository>();
+    private readonly IUsersRepository _users = Substitute.For<IUsersRepository>();
+    private readonly IRefreshTokensRepository _refreshTokens = Substitute.For<IRefreshTokensRepository>();
     private readonly IPasswordHasher _passwordHasher = Substitute.For<IPasswordHasher>();
     private readonly ITokenProvider _tokenProvider = Substitute.For<ITokenProvider>();
     private readonly LoginUserCommandHandler _handler;
@@ -27,7 +26,7 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
         _tokenProvider.RefreshTokenLifetime.Returns(TimeSpan.FromDays(7));
 
         _handler = new LoginUserCommandHandler(
-            _users, _writableUsers, _refreshTokens, UnitOfWork, _passwordHasher, _tokenProvider, Clock);
+            _users, _refreshTokens, UnitOfWork, _passwordHasher, _tokenProvider, Clock);
     }
 
     [Fact]
@@ -76,7 +75,7 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
         result.Data.ShouldBe(new AccessTokensResponse("access-token", "refresh-token"));
         _refreshTokens.Received(1).Add(Arg.Is<RefreshToken>(t =>
             t.UserId == user.Id && t.TokenHash == "refresh-token-hash" && t.ExpiresOnUtc == UtcNow.AddDays(7)));
-        await _writableUsers.DidNotReceiveWithAnyArgs().GetByIdAsync(Guid.Empty, CancellationToken.None);
+        user.PasswordHash.ShouldBe("stored-hash");
         await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
@@ -85,19 +84,26 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
     {
         // Arrange
         User user = ExistingUser();
-        var tracked = User.Create(user.Email, "John", "Doe", user.PasswordHash);
-        _writableUsers.GetByIdAsync(user.Id, Arg.Any<CancellationToken>()).Returns(tracked);
         _passwordHasher.Verify(Password, user.PasswordHash).Returns(PasswordVerificationResult.SuccessRehashNeeded);
         _passwordHasher.Hash(Password).Returns("new-hash");
+        string? hashWhenTheSessionWasSaved = null;
+        UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(
+            _ =>
+            {
+                hashWhenTheSessionWasSaved = user.PasswordHash;
+                return Task.FromResult(1);
+            },
+            _ => Task.FromResult(1));
 
         // Act
         CommandResult<AccessTokensResponse> result = await _handler.Handle(
             new LoginUserCommand("john@example.com", Password),
             CancellationToken.None);
 
-        // Assert: the session first, then the upgrade on its own
+        // Assert: the session first, then the upgrade of the same (tracked) user on its own
         result.Success.ShouldBeTrue();
-        tracked.PasswordHash.ShouldBe("new-hash");
+        hashWhenTheSessionWasSaved.ShouldBe("stored-hash");
+        user.PasswordHash.ShouldBe("new-hash");
         await UnitOfWork.Received(2).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
@@ -106,8 +112,6 @@ public sealed class LoginUserCommandHandlerTests : BaseHandlerTest
     {
         // Arrange
         User user = ExistingUser();
-        var tracked = User.Create(user.Email, "John", "Doe", user.PasswordHash);
-        _writableUsers.GetByIdAsync(user.Id, Arg.Any<CancellationToken>()).Returns(tracked);
         _passwordHasher.Verify(Password, user.PasswordHash).Returns(PasswordVerificationResult.SuccessRehashNeeded);
         _passwordHasher.Hash(Password).Returns("new-hash");
         UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(

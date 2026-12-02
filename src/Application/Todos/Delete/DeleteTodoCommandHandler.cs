@@ -8,7 +8,7 @@ using SharedKernel.Results;
 namespace Application.Todos.Delete;
 
 internal sealed class DeleteTodoCommandHandler(
-    ITodoItemsWritableRepository todoItems,
+    ITodoItemsRepository todoItems,
     IUnitOfWork unitOfWork,
     IUserContext userContext,
     HybridCache cache)

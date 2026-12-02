@@ -1,7 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using SharedKernel.DependencyInjection;
-using SharedKernel.Persistence;
 
 namespace Application.Abstractions.DependencyInjection;
 
@@ -13,8 +12,6 @@ public static class InjectableServiceCollectionExtensions
         typeof(IInjectScoped),
         typeof(IInjectTransient),
         typeof(IInjectSingleton),
-        typeof(ISearchableRepository),
-        typeof(IWritableRepository),
         typeof(IDisposable),
         typeof(IAsyncDisposable)
     ];

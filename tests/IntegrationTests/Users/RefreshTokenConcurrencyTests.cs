@@ -48,8 +48,8 @@ public sealed class RefreshTokenConcurrencyTests(IntegrationTestWebAppFactory fa
 
     private static async Task RotateAsync(IServiceScope scope, string hash)
     {
-        IRefreshTokensWritableRepository refreshTokens =
-            scope.ServiceProvider.GetRequiredService<IRefreshTokensWritableRepository>();
+        IRefreshTokensRepository refreshTokens =
+            scope.ServiceProvider.GetRequiredService<IRefreshTokensRepository>();
 
         RefreshToken current = (await refreshTokens.GetByTokenHashAsync(hash)).ShouldNotBeNull();
 

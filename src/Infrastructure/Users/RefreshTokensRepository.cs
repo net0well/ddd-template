@@ -5,7 +5,7 @@ using SharedKernel.DependencyInjection;
 
 namespace Infrastructure.Users;
 
-internal sealed class RefreshTokensWritableRepository(ApplicationDbContext context) : IRefreshTokensWritableRepository, IInjectScoped
+internal sealed class RefreshTokensRepository(ApplicationDbContext context) : IRefreshTokensRepository, IInjectScoped
 {
     public Task<RefreshToken?> GetByTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default) =>
         context.RefreshTokens.SingleOrDefaultAsync(rt => rt.TokenHash == tokenHash, cancellationToken);

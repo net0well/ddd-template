@@ -8,7 +8,7 @@ namespace Application.UnitTests.Todos;
 
 public sealed class UpdateAndDeleteTodoCommandHandlerTests : BaseHandlerTest
 {
-    private readonly ITodoItemsWritableRepository _todoItems = Substitute.For<ITodoItemsWritableRepository>();
+    private readonly ITodoItemsRepository _todoItems = Substitute.For<ITodoItemsRepository>();
 
     [Fact]
     public async Task Update_Should_ReturnNotFound_WhenTodoDoesNotExist()

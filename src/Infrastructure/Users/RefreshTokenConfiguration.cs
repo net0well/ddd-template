@@ -20,5 +20,8 @@ internal sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refre
         builder.HasIndex(refreshToken => refreshToken.TokenHash).IsUnique();
 
         builder.HasOne<User>().WithMany().HasForeignKey(refreshToken => refreshToken.UserId);
+
+        // For the daily purge of expired tokens, which would otherwise read the whole table.
+        builder.HasIndex(refreshToken => refreshToken.ExpiresOnUtc);
     }
 }

@@ -8,8 +8,8 @@ namespace Application.UnitTests.Todos;
 
 public sealed class CreateTodoCommandHandlerTests : BaseHandlerTest
 {
-    private readonly ITodoItemsWritableRepository _todoItems = Substitute.For<ITodoItemsWritableRepository>();
-    private readonly IUsersSearchableRepository _users = Substitute.For<IUsersSearchableRepository>();
+    private readonly ITodoItemsRepository _todoItems = Substitute.For<ITodoItemsRepository>();
+    private readonly IUsersRepository _users = Substitute.For<IUsersRepository>();
     private readonly CreateTodoCommandHandler _handler;
 
     public CreateTodoCommandHandlerTests()

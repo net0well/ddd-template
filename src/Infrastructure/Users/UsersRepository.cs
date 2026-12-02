@@ -5,17 +5,19 @@ using SharedKernel.DependencyInjection;
 
 namespace Infrastructure.Users;
 
-internal sealed class UsersSearchableRepository(ApplicationDbContext context) : IUsersSearchableRepository, IInjectScoped
+internal sealed class UsersRepository(ApplicationDbContext context) : IUsersRepository, IInjectScoped
 {
     public Task<User?> GetByIdAsync(Guid userId, CancellationToken cancellationToken = default) =>
-        context.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        context.Users.SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
 
     public Task<User?> GetByEmailAsync(Email email, CancellationToken cancellationToken = default) =>
-        context.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Email == email, cancellationToken);
+        context.Users.SingleOrDefaultAsync(u => u.Email == email, cancellationToken);
 
     public Task<bool> ExistsAsync(Guid userId, CancellationToken cancellationToken = default) =>
         context.Users.AnyAsync(u => u.Id == userId, cancellationToken);
 
     public Task<bool> ExistsByEmailAsync(Email email, CancellationToken cancellationToken = default) =>
         context.Users.AnyAsync(u => u.Email == email, cancellationToken);
+
+    public void Add(User user) => context.Users.Add(user);
 }

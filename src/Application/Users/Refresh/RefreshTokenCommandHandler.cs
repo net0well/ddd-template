@@ -8,8 +8,8 @@ using SharedKernel.Results;
 namespace Application.Users.Refresh;
 
 internal sealed partial class RefreshTokenCommandHandler(
-    IRefreshTokensWritableRepository refreshTokens,
-    IUsersSearchableRepository users,
+    IRefreshTokensRepository refreshTokens,
+    IUsersRepository users,
     IUnitOfWork unitOfWork,
     ITokenProvider tokenProvider,
     TimeProvider timeProvider,

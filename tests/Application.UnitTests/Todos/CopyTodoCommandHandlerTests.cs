@@ -7,13 +7,12 @@ namespace Application.UnitTests.Todos;
 
 public sealed class CopyTodoCommandHandlerTests : BaseHandlerTest
 {
-    private readonly ITodoItemsSearchableRepository _searchable = Substitute.For<ITodoItemsSearchableRepository>();
-    private readonly ITodoItemsWritableRepository _writable = Substitute.For<ITodoItemsWritableRepository>();
+    private readonly ITodoItemsRepository _todoItems = Substitute.For<ITodoItemsRepository>();
     private readonly CopyTodoCommandHandler _handler;
 
     public CopyTodoCommandHandlerTests()
     {
-        _handler = new CopyTodoCommandHandler(_searchable, _writable, UnitOfWork, UserContext);
+        _handler = new CopyTodoCommandHandler(_todoItems, UnitOfWork, UserContext);
     }
 
     [Fact]
@@ -30,18 +29,18 @@ public sealed class CopyTodoCommandHandlerTests : BaseHandlerTest
     }
 
     [Fact]
-    public async Task Handle_Should_AddANewItemThroughTheWritableSide()
+    public async Task Handle_Should_AddTheCopy_AndSave()
     {
         // Arrange
         var source = TodoItem.Create(CurrentUserId, "Copy me", Priority.High, null, ["a"]);
-        _searchable.GetByIdAsync(source.Id, CurrentUserId, Arg.Any<CancellationToken>()).Returns(source);
+        _todoItems.GetByIdAsync(source.Id, CurrentUserId, Arg.Any<CancellationToken>()).Returns(source);
 
         // Act
         CommandResult<Guid> result = await _handler.Handle(new CopyTodoCommand(source.Id), CancellationToken.None);
 
         // Assert
         result.Data.ShouldNotBe(source.Id);
-        _writable.Received(1).Add(Arg.Is<TodoItem>(t => t.Id == result.Data && t.Description == "Copy me"));
+        _todoItems.Received(1).Add(Arg.Is<TodoItem>(t => t.Id == result.Data && t.Description == "Copy me"));
         await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 }

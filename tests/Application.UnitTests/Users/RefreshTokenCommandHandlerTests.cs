@@ -13,8 +13,8 @@ public sealed class RefreshTokenCommandHandlerTests : BaseHandlerTest
     private static readonly TimeSpan Lifetime = TimeSpan.FromDays(7);
     private static readonly TimeSpan GracePeriod = TimeSpan.FromSeconds(30);
 
-    private readonly IRefreshTokensWritableRepository _refreshTokens = Substitute.For<IRefreshTokensWritableRepository>();
-    private readonly IUsersSearchableRepository _users = Substitute.For<IUsersSearchableRepository>();
+    private readonly IRefreshTokensRepository _refreshTokens = Substitute.For<IRefreshTokensRepository>();
+    private readonly IUsersRepository _users = Substitute.For<IUsersRepository>();
     private readonly ITokenProvider _tokenProvider = Substitute.For<ITokenProvider>();
     private readonly RefreshTokenCommandHandler _handler;
 

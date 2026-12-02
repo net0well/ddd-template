@@ -5,7 +5,6 @@ using Infrastructure.Database;
 using Jobs;
 using Microsoft.Extensions.DependencyInjection;
 using SharedKernel.DependencyInjection;
-using SharedKernel.Persistence;
 
 namespace IntegrationTests.DependencyInjection;
 
@@ -25,8 +24,7 @@ public sealed class InjectionMarkerTests(IntegrationTestWebAppFactory factory) :
 
     private static readonly Type[] NonServiceInterfaces =
     [
-        typeof(IInjectScoped), typeof(IInjectTransient), typeof(IInjectSingleton),
-        typeof(ISearchableRepository), typeof(IWritableRepository), typeof(IDisposable), typeof(IAsyncDisposable)
+        typeof(IInjectScoped), typeof(IInjectTransient), typeof(IInjectSingleton), typeof(IDisposable), typeof(IAsyncDisposable)
     ];
 
     public static TheoryData<Type> MarkedClasses()
@@ -105,7 +103,7 @@ public sealed class InjectionMarkerTests(IntegrationTestWebAppFactory factory) :
 
         // Act & Assert
         scope.ServiceProvider.GetServices<IInjectScoped>().ShouldBeEmpty();
-        scope.ServiceProvider.GetServices<ISearchableRepository>().ShouldBeEmpty();
-        scope.ServiceProvider.GetServices<IWritableRepository>().ShouldBeEmpty();
+        scope.ServiceProvider.GetServices<IInjectTransient>().ShouldBeEmpty();
+        scope.ServiceProvider.GetServices<IInjectSingleton>().ShouldBeEmpty();
     }
 }

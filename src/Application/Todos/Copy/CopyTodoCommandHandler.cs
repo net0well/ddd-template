@@ -7,19 +7,15 @@ using SharedKernel.Results;
 namespace Application.Todos.Copy;
 
 internal sealed class CopyTodoCommandHandler(
-    ITodoItemsSearchableRepository todoItemsSearchable,
-    ITodoItemsWritableRepository todoItemsWritable,
+    ITodoItemsRepository todoItems,
     IUnitOfWork unitOfWork,
     IUserContext userContext)
     : ICommandHandler<CopyTodoCommand, Guid>
 {
     public async Task<CommandResult<Guid>> Handle(CopyTodoCommand command, CancellationToken cancellationToken)
     {
-        // The source is only read, so it comes from the searchable side (untracked).
-        TodoItem? source = await todoItemsSearchable.GetByIdAsync(
-            command.TodoItemId,
-            userContext.UserId,
-            cancellationToken);
+        // Tracked, but left unchanged: saving writes only the copy.
+        TodoItem? source = await todoItems.GetByIdAsync(command.TodoItemId, userContext.UserId, cancellationToken);
 
         if (source is null)
         {
@@ -33,7 +29,7 @@ internal sealed class CopyTodoCommandHandler(
             return CommandResult.Fail<Guid>(copy);
         }
 
-        todoItemsWritable.Add(copy);
+        todoItems.Add(copy);
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
 

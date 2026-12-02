@@ -18,11 +18,12 @@ internal static class OpenTelemetryExtensions
         string serviceName)
     {
         string jobsDashboardPath = configuration["Jobs:Dashboard:Path"] ?? "/hangfire";
+        ParentBasedSampler sampler = CreateSampler(configuration);
 
         services.AddOpenTelemetry()
             .ConfigureResource(resource => resource.AddService(serviceName))
             .WithTracing(tracing => tracing
-                .SetSampler(new ParentBasedSampler(new DropParentlessClientSpansSampler()))
+                .SetSampler(sampler)
                 .AddSource(
                     ApplicationDiagnostics.ActivitySourceName,
                     JobsDiagnostics.ActivitySourceName,
@@ -50,12 +51,30 @@ internal static class OpenTelemetryExtensions
         return services;
     }
 
+    // OTEL_TRACES_SAMPLER_ARG, the OpenTelemetry variable for the ratio: the share (0–1) of the traces started here
+    // that are kept; 1, all of them, by default. A request that arrives with a sampling decision (traceparent) keeps
+    // it, and child spans follow their parent — as with OTEL_TRACES_SAMPLER=parentbased_traceidratio. Metrics are
+    // never sampled, and logs keep the trace id of every request.
+    private static ParentBasedSampler CreateSampler(IConfiguration configuration)
+    {
+        double ratio = configuration.GetValue<double?>("OTEL_TRACES_SAMPLER_ARG") ?? 1;
+
+        if (ratio is not (>= 0 and <= 1))
+        {
+            throw new InvalidOperationException("OTEL_TRACES_SAMPLER_ARG must be between 0 and 1.");
+        }
+
+        return new ParentBasedSampler(new DropParentlessClientSpansSampler(new TraceIdRatioBasedSampler(ratio)));
+    }
+
     // A client span (database query, outgoing HTTP call) without a parent comes from background polling —
     // Hangfire checking its queues every few seconds. Dropping those keeps the traces of requests and jobs
-    // visible. Child spans still follow their parent's decision.
-    private sealed class DropParentlessClientSpansSampler : Sampler
+    // visible. Every other trace that starts here is sampled by the ratio.
+    private sealed class DropParentlessClientSpansSampler(Sampler sampler) : Sampler
     {
+        private static readonly SamplingResult Drop = new(SamplingDecision.Drop);
+
         public override SamplingResult ShouldSample(in SamplingParameters samplingParameters) =>
-            new(samplingParameters.Kind == ActivityKind.Client ? SamplingDecision.Drop : SamplingDecision.RecordAndSample);
+            samplingParameters.Kind == ActivityKind.Client ? Drop : sampler.ShouldSample(samplingParameters);
     }
 }

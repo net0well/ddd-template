@@ -251,6 +251,60 @@ public sealed class TodosTests(IntegrationTestWebAppFactory factory) : BaseInteg
     }
 
     [Fact]
+    public async Task GetTodos_Should_ListNewestFirst_ByDefault()
+    {
+        // Arrange
+        (_, AccessTokens tokens) = await RegisterAndLoginAsync();
+        Authenticate(tokens.AccessToken);
+        await CreateTodoAsync("Ordered first");
+        await CreateTodoAsync("Ordered second");
+        await CreateTodoAsync("Ordered third");
+
+        // Act
+        HttpResponseMessage response = await HttpClient.GetAsync("api/v1/todos?search=ordered", TestContext.Current.CancellationToken);
+
+        // Assert
+        PagedTodos page = await ReadDataAsync<PagedTodos>(response);
+        page.Items.Select(todo => todo.Description).ShouldBe(["Ordered third", "Ordered second", "Ordered first"]);
+    }
+
+    // The total is counted only when the page cannot tell it: a full page, or one past the end.
+    [Theory]
+    [InlineData("counted", 1, 2, 2, 3, true)]
+    [InlineData("counted", 2, 2, 1, 3, false)]
+    [InlineData("counted", 1, 5, 3, 3, false)]
+    [InlineData("counted", 3, 2, 0, 3, false)]
+    [InlineData("counted", int.MaxValue, 100, 0, 3, false)]
+    [InlineData("nothing-matches", 1, 10, 0, 0, false)]
+    public async Task GetTodos_Should_ReportTheTotal_OnAnyPage(
+        string search,
+        int pageNumber,
+        int pageSize,
+        int expectedItems,
+        int expectedTotal,
+        bool expectedHasNextPage)
+    {
+        // Arrange
+        (_, AccessTokens tokens) = await RegisterAndLoginAsync();
+        Authenticate(tokens.AccessToken);
+        await CreateTodoAsync("Counted 1");
+        await CreateTodoAsync("Counted 2");
+        await CreateTodoAsync("Counted 3");
+
+        // Act
+        HttpResponseMessage response = await HttpClient.GetAsync(
+            $"api/v1/todos?search={search}&page={pageNumber}&pageSize={pageSize}",
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(HttpStatusCode.OK);
+        PagedTodos page = await ReadDataAsync<PagedTodos>(response);
+        page.Items.Count.ShouldBe(expectedItems);
+        page.TotalCount.ShouldBe(expectedTotal);
+        page.HasNextPage.ShouldBe(expectedHasNextPage);
+    }
+
+    [Fact]
     public async Task GetTodos_Should_ReturnBadRequest_WhenPageSizeIsOutOfRange()
     {
         // Arrange

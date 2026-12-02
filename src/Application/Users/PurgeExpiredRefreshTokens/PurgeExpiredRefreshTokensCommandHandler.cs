@@ -6,7 +6,7 @@ namespace Application.Users.PurgeExpiredRefreshTokens;
 
 // Revoked tokens that have not expired yet are kept: they are what detects the reuse of a stolen token.
 internal sealed class PurgeExpiredRefreshTokensCommandHandler(
-    IRefreshTokensWritableRepository refreshTokens,
+    IRefreshTokensRepository refreshTokens,
     TimeProvider timeProvider)
     : ICommandHandler<PurgeExpiredRefreshTokensCommand, int>
 {

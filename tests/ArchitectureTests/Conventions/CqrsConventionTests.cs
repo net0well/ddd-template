@@ -2,7 +2,6 @@ using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
 using NetArchTest.Rules;
 using SharedKernel.Events;
-using SharedKernel.Persistence;
 using Shouldly;
 
 using TestResult = NetArchTest.Rules.TestResult;
@@ -13,19 +12,16 @@ public class CqrsConventionTests : BaseTest
 {
     private static readonly Type[] RequestInterfaces = [typeof(ICommand), typeof(ICommand<>), typeof(IQuery<>)];
 
-    // A query reads; writing belongs to commands, which get validation, the transaction and the outbox.
+    // A query reads and never commits: saving belongs to commands, which get validation, the transaction and the
+    // outbox. Queries use the same repositories, so the unit of work is what they must not touch.
     [Fact]
-    public void QueryHandlers_Should_NotDependOnTheWriteSide()
+    public void QueryHandlers_Should_NotDependOnTheUnitOfWork()
     {
-        string[] writeSide = [typeof(IUnitOfWork).FullName!, .. DomainAssembly.GetTypes()
-            .Where(type => type.IsInterface && type.IsAssignableTo(typeof(IWritableRepository)))
-            .Select(type => type.FullName!)];
-
         TestResult result = Types.InAssembly(ApplicationAssembly)
             .That()
             .ImplementInterface(typeof(IQueryHandler<,>))
             .ShouldNot()
-            .HaveDependencyOnAny(writeSide)
+            .HaveDependencyOn(typeof(IUnitOfWork).FullName!)
             .GetResult();
 
         result.IsSuccessful.ShouldBeTrue($"Offending types: {string.Join(", ", result.FailingTypeNames ?? [])}");
