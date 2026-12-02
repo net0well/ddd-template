@@ -1,7 +1,7 @@
 # Clean Architecture + DDD Template (.NET 10)
 
 A base for new .NET 10 APIs: Clean Architecture layers, tactical DDD, CQRS without MediatR, the Notification
-pattern, read/write repositories with a unit of work, a transactional outbox for domain events, automatic auditing,
+pattern, one repository per aggregate root with a unit of work, a transactional outbox for domain events, automatic auditing,
 Hangfire jobs, JWT authentication with refresh-token rotation and permission-based authorization, and observability
 with Serilog + OpenTelemetry (Grafana, Loki, Tempo).
 
@@ -40,8 +40,10 @@ return CommandResult.Ok(todoItem.Id);
 ```
 
 Every response — success, notification, framework error (401/403/404/405/429) or unhandled exception — has the same
-envelope. The notification type decides the status code (`Validation`/`BusinessRule` 400, `Unauthorized` 401,
-`Forbidden` 403, `NotFound` 404, `Conflict` 409, `Failure` 500):
+envelope. For a use case, the notification type decides the status code (`Validation`/`BusinessRule` 400,
+`Unauthorized` 401, `Forbidden` 403, `NotFound` 404, `Conflict` 409, `Failure` 500). Responses produced outside a use
+case — the rate limiter (429), idempotency (409, 422), the framework (400, 405, 413, 415) — carry the closest type,
+so clients act on the HTTP status code; the notification's key and type describe the problem:
 
 ```json
 {
@@ -73,7 +75,8 @@ Location: /api/v1/todos/0193b5d2-7c4e-7a51-9f3e-2b8d4c6a1e90
 Every aggregate root is versioned with PostgreSQL's `xmin` (no column to maintain). When two requests load the same
 aggregate and both save, the second one fails instead of silently overwriting the first: `409 Request.Conflict`,
 "reload and try again". A handler that can resolve the conflict itself catches `DataConflictException` — the login
-does, for the password-hash upgrade, so concurrent logins never fail because of it.
+does, for the password-hash upgrade, so concurrent logins never fail because of it. After a conflict, do not save
+again in the same request: the failed changes and their domain events are still tracked and would go with it.
 
 ### Repositories and unit of work
 
@@ -87,10 +90,16 @@ its aggregate need. Commands and queries use the same repositories.
 - **Listing** (`SearchAsync`) returns untracked items, for reading only: changes made to them are not saved. To
   change an item, load it.
 - **Saving** is never a repository's job: `IUnitOfWork.SaveChangesAsync` commits everything the use case changed,
-  and only commands have it — a query never commits. A command marked `ITransactionalCommand` runs in one
-  transaction, committed only when it succeeds.
+  and only commands have it — a query never commits. One `SaveChangesAsync` is already atomic: mark a command
+  `ITransactionalCommand` only when it saves more than once, so that it runs in one transaction, committed only when
+  it succeeds. Its handler then holds a database connection from start to end — keep CPU-heavy or remote work
+  (password hashing, HTTP calls) out of it.
+- **Connection retries** (`EnableRetryOnFailure`) are off, and the unit of work is not written for them: a retry
+  would replay the use case on the same `DbContext`, with the failed attempt's changes still tracked.
 
-Architecture tests enforce these rules.
+Architecture tests enforce the shape — one non-generic repository per aggregate root, declared in Domain and
+implemented once in Infrastructure; queries never get the unit of work. The tracking contract is tested per
+repository (see `TodoItemsRepositoryTests`).
 
 ### Domain services
 
@@ -125,9 +134,10 @@ lost and never published for a change that was rolled back. A background process
 - **Housekeeping and monitoring** — processed messages are deleted after `Outbox:RetentionInDays`; `/health` reports
   the outbox as *Degraded* when there are dead letters or delivery is more than five minutes behind.
 - **Handlers must be quick** — the batch keeps its rows locked while they run. Slow work (e-mail, HTTP calls) is
-  enqueued as a background job (`IJobScheduler`), which has its own retries. A handler still running after
-  `Outbox:HandlerTimeoutInSeconds` (30) is cancelled and counts as a failed attempt, so one stuck call cannot hold the
-  batch forever.
+  enqueued as a background job (`IJobScheduler`), which has its own retries. After
+  `Outbox:HandlerTimeoutInSeconds` (30) a handler's cancellation token is cancelled and the attempt counts as failed —
+  but only a handler that passes its token on to every I/O call actually stops: one that ignores it holds the batch
+  until it returns.
 - **Isolated handlers** — each handler runs in its own DI scope (its own `DbContext`), so one that fails cannot leave
   tracked changes behind for the next. A failing handler never stops the processor or the host.
 
@@ -143,9 +153,10 @@ Never reuse or change a name already in production (an architecture test require
 During a rolling deploy an instance on the old version does not know a new event: if it claims one, the message
 becomes a dead letter — replay it with the SQL above once every instance runs the new version. The same holds the
 first time a service upgrades to these names from a version that stored CLR type names: the new version reads both,
-the old one only its own. Ordering follows the
-time events occurred but is not guaranteed across retries. `Outbox:Enabled=false` stops delivery in that process
-(events are still written), e.g. to deliver from workers only.
+the old one only its own. There is no ordering guarantee: events raised in the same save share a timestamp, instances
+deliver batches in parallel and retries reorder them — a handler that depends on order must check the aggregate's
+current state. `Outbox:Enabled=false` stops delivery in that process (events are still written), e.g. to deliver
+from workers only.
 
 ### Auditing
 
@@ -174,20 +185,24 @@ Handlers, validators, endpoints and event handlers are discovered by convention.
 
 Code depends only on .NET's `HybridCache`; the implementation is [FusionCache](https://github.com/ZiggyCreatures/FusionCache).
 With `ConnectionStrings:Cache` set, Redis is the second level shared by every instance **and the backplane**: when one
-instance changes or removes an entry, the copy every other instance keeps in memory is evicted too, so instances
-behind a load balancer do not serve stale data. Without it, each instance caches in memory only — fine for one
-instance, stale reads for up to the entry's lifetime with several.
+instance changes or removes an entry, the copy every other instance keeps in memory is evicted too, moments later
+(the eviction travels through Redis pub/sub). The cache is eventually consistent: a read that started before a change
+can store the old value again after it was evicted, until the entry expires — keep expirations short for data that
+changes often. Without Redis, each instance caches in memory only — fine for one instance, stale reads for up to the
+entry's lifetime with several.
 
-- **Invalidate on change** — the handler that changes the data removes the key (`cache.RemoveAsync`), or the
-  handler of the domain event does (see `UserRoleAssignedDomainEventHandler`). Every cached value has an expiration.
+- **Invalidate on change** — the handler that changes the data removes the key (`cache.RemoveAsync`) after the
+  commit, with `CancellationToken.None` (a client that disconnects must not cancel the eviction of data that did
+  change), or the handler of the domain event does (see `UserRoleAssignedDomainEventHandler`). Every cached value has
+  an expiration.
 - **Redis is optional at run time** — at startup the app waits up to 5 s for the connection, then starts without it
   if needed and keeps reconnecting in the background. No request ever waits for the connection to open; a read from
   Redis is abandoned after 1 s and a failing Redis is skipped for 5 s (circuit breaker): requests are served from
   memory and the database, and `/health` reports *Degraded*. FusionCache does not time-limit writes to Redis: one
   that hangs in the middle of a command holds a write until the client's `asyncTimeout` (5 s by default — tune it in
   the connection string, e.g. `redis:6379,asyncTimeout=1000`).
-- **Factories** — use the `GetOrCreateAsync` overload with a state and a `static` lambda on hot paths: a cache hit
-  then allocates nothing. Concurrent misses of the same key run the factory once (stampede protection).
+- **Factories** — use the `GetOrCreateAsync` overload with a state and a `static` lambda on hot paths, so your code
+  allocates no closure per call. Concurrent misses of the same key run the factory once (stampede protection).
 
 ### Idempotency
 
@@ -230,7 +245,9 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 
 - **Access tokens** live 15 minutes (`Jwt:ExpirationInMinutes`): revoking a session revokes its refresh tokens, but
   an access token already issued stays valid until it expires, so keep it short. Permissions are not in the token:
-  they are read (cached, invalidated on change) on each request, so a role change applies at once.
+  they are read on each request from a cache that a role change evicts on every instance once the outbox delivers
+  its event (about a second later). If that delivery fails, the previous permissions stay cached until they expire
+  (10 minutes) — when revoking access must be immediate, also evict them in the command handler after the commit.
 - **Refresh tokens** are stored hashed, rotated on every use, and reusing a rotated token revokes the whole session.
   The row is versioned with PostgreSQL's `xmin`: two concurrent refreshes with the same token cannot both succeed
   (the loser gets `409 Users.RefreshTokenConflict`).
@@ -246,8 +263,8 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 ## Performance
 
 - **Indexes follow the queries.** A user's to-do list in the default order (newest first) is read straight from the
-  `(user_id, created_on_utc, id)` index, with no sort: in a test with a user owning 200,000 items, a page took
-  0.04 ms instead of 67–85 ms. Sorting by another field (`description`, `dueDate`, `priority`) sorts the user's items
+  `(user_id, created_on_utc, id)` index, with no sort: in a test with a user owning 200,000 items, the page query took
+  0.04 ms instead of 67–85 ms (a full page also counts the user's items, which walks that index range). Sorting by another field (`description`, `dueDate`, `priority`) sorts the user's items
   in memory, which is negligible for hundreds of items; give it an index of its own only if large lists are often
   sorted that way, since every index slows every write a little. On a large table in production, create indexes
   with `IsCreatedConcurrently()` (Npgsql) so that writes are not blocked while they build.
@@ -265,13 +282,30 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 - **Login** is CPU-heavy by design (PBKDF2, 210,000 iterations); the authentication rate limit also bounds how much
   CPU a client can make it spend.
 
+## Starting a new service from this template
+
+1. **Rename** the solution, the projects and their root namespaces (`Web.Api` → `Orders.Api`, …). The architecture
+   tests read the names from the assemblies, so they keep checking the layers after a rename.
+2. **Give the service its own identity** — every copy of the template starts with the same values:
+   - `OTEL_SERVICE_NAME`: the name of its traces, metrics and logs, and the prefix of its cache keys and backplane
+     channel in a shared Redis;
+   - a new `UserSecretsId` in `src/Web.Api/Web.Api.csproj` (otherwise two services read each other's user secrets);
+   - its database name, `Jwt:Issuer`, `Jwt:Audience` and a new `Jwt:Secret`; its own `Jobs:Schema` if it shares a
+     database.
+3. **Remove the Todo sample** — the `Todos` folders in Domain, Application, Infrastructure and `Web.Api/Endpoints`,
+   the `TodoItems` `DbSet`, `Tags.Todos` and their tests. Some infrastructure tests use the sample (unit of work,
+   auditing, caching, idempotency): move them to your first aggregate instead of deleting them.
+4. **Start a fresh migration history** — delete `src/Infrastructure/Database/Migrations` and create an initial
+   migration of your model (see below): the template's history means nothing to a new database.
+
 ## Getting started
 
 ```bash
 cp .env.example .env                                 # then set GRAFANA_ADMIN_PASSWORD (never committed)
 docker compose up -d postgres redis observability    # PostgreSQL + Redis + Grafana/Loki/Tempo
 
-# Migrations are never applied on startup — apply them yourself:
+# Migrations are never applied on startup — apply them yourself (dotnet-ef is pinned in .config/dotnet-tools.json):
+dotnet tool restore
 dotnet ef database update --project src/Infrastructure --startup-project src/Web.Api
 
 dotnet run --project src/Web.Api                     # Swagger at http://localhost:5000/swagger
@@ -330,8 +364,8 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
     its domain events;
   - Tempo: search by trace id — the request with its database calls and the `outbox <Event>` spans.
 
-  Logs also carry `CorrelationId` (the `Correlation-Id` request header, or the trace id), `UserId` and `ClientIp`;
-  logs written by a job carry `JobId` and `JobType`.
+  Logs written during a request carry `CorrelationId` (the `Correlation-Id` request header, or the trace id), and
+  its completion line also `UserId` and `ClientIp`; logs written by a job carry `JobId` and `JobType`.
 
 ## Configuration
 
@@ -339,7 +373,8 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
 or a secret store; the app refuses to start without them):
 
 - `ConnectionStrings__Database`
-- `Jwt__Secret` (32+ characters), `Jwt__Issuer`, `Jwt__Audience`
+- `Jwt__Secret` — a random key of 32+ characters, e.g. `openssl rand -base64 48`; never a word or passphrase: tokens
+  are signed with HMAC-SHA256, and anyone who guesses the key can mint tokens for any user. `Jwt__Issuer`, `Jwt__Audience`
 - `Jobs__Dashboard__Username`, `Jobs__Dashboard__Password` (8+ characters) — or `Jobs__Dashboard__Enabled=false`
 
 Optional, with defaults in `appsettings.json`:
@@ -355,8 +390,9 @@ Optional, with defaults in `appsettings.json`:
 | `ForwardedHeaders` | `KnownProxies`, `KnownNetworks` (e.g. `10.0.0.0/8`), `ForwardLimit` (1) |
 | `RateLimiting` | `Global` / `Authentication`: `PermitLimit`, `WindowInSeconds` |
 
-`Jobs__Server__Enabled=false` runs the API without executing jobs (they are still enqueued), so API and workers can
-scale separately.
+The same image runs in two roles, so API and background work scale separately: `Jobs__Server__Enabled=false` and
+`Outbox__Enabled=false` give an API that only enqueues jobs and writes events; a second deployment with both on
+executes the jobs and delivers the events (it still serves HTTP, e.g. `/health`, so do not route API traffic to it).
 
 ## Tests
 
