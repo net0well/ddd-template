@@ -19,7 +19,8 @@ public sealed class InjectionMarkerTests(IntegrationTestWebAppFactory factory) :
         typeof(User).Assembly,
         typeof(ICommand).Assembly,
         typeof(ApplicationDbContext).Assembly,
-        typeof(JobsOptions).Assembly
+        typeof(JobsOptions).Assembly,
+        typeof(Program).Assembly
     ];
 
     private static readonly Type[] NonServiceInterfaces =

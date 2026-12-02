@@ -1,5 +1,6 @@
 using Application.Users;
 using Application.Users.Login;
+using Application.Users.Refresh;
 using Application.Users.Register;
 using FluentValidation.TestHelper;
 
@@ -9,6 +10,7 @@ public sealed class UserValidatorsTests
 {
     private readonly LoginUserCommandValidator _loginValidator = new();
     private readonly RegisterUserCommandValidator _registerValidator = new();
+    private readonly RefreshTokenCommandValidator _refreshTokenValidator = new();
 
     [Theory]
     [InlineData("", "Password123")]
@@ -46,5 +48,14 @@ public sealed class UserValidatorsTests
             new RegisterUserCommand("test@example.com", "Test", "User", new string('a', RegisterPasswordRules.MaxLength + 1)));
 
         result.ShouldHaveValidationErrorFor(c => c.Password);
+    }
+
+    [Fact]
+    public void RefreshTokenValidator_Should_HaveError_WhenTheTokenIsLongerThanAnyIssued()
+    {
+        TestValidationResult<RefreshTokenCommand> result = _refreshTokenValidator.TestValidate(
+            new RefreshTokenCommand(new string('a', RefreshTokenCommandValidator.MaxLength + 1)));
+
+        result.ShouldHaveValidationErrorFor(c => c.RefreshToken);
     }
 }

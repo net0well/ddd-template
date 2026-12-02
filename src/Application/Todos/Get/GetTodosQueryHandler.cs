@@ -13,7 +13,7 @@ internal sealed class GetTodosQueryHandler(ITodoItemsRepository todoItems, IUser
         GetTodosQuery query,
         CancellationToken cancellationToken)
     {
-        TodoItemSortField sortBy = Enum.TryParse(query.SortColumn, ignoreCase: true, out TodoItemSortField field)
+        TodoItemSortField sortBy = SortColumn.TryParse(query.SortColumn, out TodoItemSortField field)
             ? field
             : TodoItemSortField.CreatedAt;
 

@@ -170,6 +170,47 @@ public sealed class UsersTests(IntegrationTestWebAppFactory factory) : BaseInteg
     }
 
     [Fact]
+    public async Task RefreshToken_Should_KeepTheNewSessions_WhenATokenRevokedByALogoutIsPresented()
+    {
+        // Arrange: logged in on devices A and B; A logs out everywhere, then logs in again
+        string email = await RegisterNewUserAsync();
+        AccessTokens deviceA = await LoginAsync(email);
+        AccessTokens deviceB = await LoginAsync(email);
+        Authenticate(deviceA.AccessToken);
+        (await HttpClient.PostAsync("api/v1/users/logout", null, TestContext.Current.CancellationToken)).EnsureSuccessStatusCode();
+        AccessTokens deviceAAgain = await LoginAsync(email);
+
+        // Act: B, unaware of the logout, tries to refresh
+        HttpResponseMessage staleDevice = await RefreshAsync(deviceB.RefreshToken);
+        HttpResponseMessage newSession = await RefreshAsync(deviceAAgain.RefreshToken);
+
+        // Assert: B must log in again, but A's new session is not taken for a stolen one
+        staleDevice.StatusCode.ShouldBe(HttpStatusCode.Unauthorized);
+        (await ReadEnvelopeAsync<AccessTokens>(staleDevice)).Notifications.ShouldHaveSingleItem().Key.ShouldBe("Users.InvalidRefreshToken");
+        newSession.StatusCode.ShouldBe(HttpStatusCode.OK);
+    }
+
+    // The responses carry credentials: no browser or proxy cache may keep them.
+    [Fact]
+    public async Task LoginAndRefreshToken_Should_ForbidCachingTheTokens()
+    {
+        // Arrange
+        string email = await RegisterNewUserAsync();
+
+        // Act
+        HttpResponseMessage login = await HttpClient.PostAsJsonAsync(
+            "api/v1/users/login",
+            new { email, password = Password },
+            TestContext.Current.CancellationToken);
+        HttpResponseMessage refresh = await RefreshAsync((await ReadDataAsync<AccessTokens>(login)).RefreshToken);
+
+        // Assert
+        refresh.StatusCode.ShouldBe(HttpStatusCode.OK);
+        login.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
+        refresh.Headers.CacheControl.ShouldNotBeNull().NoStore.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task GetUser_Should_ReturnTheProfileWithTheMemberRole()
     {
         // Arrange

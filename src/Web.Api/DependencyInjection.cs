@@ -1,4 +1,6 @@
 ﻿using System.Text.Json.Serialization;
+using Application.Abstractions.DependencyInjection;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Web.Api.Http;
 
 namespace Web.Api;
@@ -7,6 +9,11 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddPresentation(this IServiceCollection services)
     {
+        // Kestrel's options and limits from the "Kestrel" section, e.g. Limits:MaxRequestBodySize (1 MB in
+        // appsettings.json, instead of Kestrel's 30 MB: binding reads the whole body before validation runs). The
+        // host itself reads only the endpoints from that section.
+        services.AddOptions<KestrelServerOptions>().BindConfiguration("Kestrel");
+
         // Enums travel as names ("High", "NotFound"); every CommandResult has the same envelope shape.
         services.ConfigureHttpJsonOptions(options =>
         {
@@ -24,6 +31,9 @@ public static class DependencyInjection
         // details service. The envelope writer is registered first, so every one of them gets the envelope.
         services.AddSingleton<IProblemDetailsWriter, EnvelopeProblemDetailsWriter>();
         services.AddProblemDetails();
+
+        // IInject* classes of Web.Api, as every other layer registers its own.
+        services.AddInjectableServices(typeof(DependencyInjection).Assembly);
 
         return services;
     }

@@ -168,7 +168,7 @@ public static class DependencyInjection
             {
                 JwtOptions jwt = jwtOptions.Value;
 
-                // Keep JWT claim names ("sub", "email") instead of the legacy WS-* mapping.
+                // Keep JWT claim names ("sub") instead of the legacy WS-* mapping.
                 bearer.MapInboundClaims = false;
                 bearer.TokenValidationParameters = new TokenValidationParameters
                 {
@@ -181,7 +181,7 @@ public static class DependencyInjection
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret)),
                     ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     NameClaimType = JwtRegisteredClaimNames.Sub,
-                    ClockSkew = TimeSpan.Zero
+                    ClockSkew = TimeSpan.FromSeconds(jwt.ClockSkewInSeconds)
                 };
             });
 

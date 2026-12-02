@@ -34,4 +34,12 @@ public sealed class JwtOptions
     /// </summary>
     [Range(0, 300)]
     public int RefreshTokenReuseGracePeriodInSeconds { get; init; } = 30;
+
+    /// <summary>
+    /// Tolerated difference between the clocks of the instance that issues an access token and the one that
+    /// validates it: without it, an instance a little behind refuses a fresh token until its clock catches up. A token
+    /// also stays valid this much past its expiration.
+    /// </summary>
+    [Range(0, 300)]
+    public int ClockSkewInSeconds { get; init; } = 30;
 }

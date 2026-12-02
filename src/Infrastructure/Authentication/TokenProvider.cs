@@ -38,8 +38,8 @@ internal sealed class TokenProvider(IOptions<JwtOptions> options, TimeProvider t
         {
             Subject = new ClaimsIdentity(
             [
+                // Only the id: anyone who sees a token can decode it, so it carries no personal data.
                 new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
-                new Claim(JwtRegisteredClaimNames.Email, user.Email.Value),
                 new Claim(JwtRegisteredClaimNames.Jti, Guid.CreateVersion7().ToString())
             ]),
             IssuedAt = utcNow,

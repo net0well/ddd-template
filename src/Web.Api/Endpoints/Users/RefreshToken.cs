@@ -30,6 +30,7 @@ internal sealed class RefreshToken : IEndpoint
         .WithDescription("Rotates the refresh token: the old one stops working, and reusing it revokes every session of the user.")
         .ProducesCommandResult<AccessTokensResponse>()
         .ProducesErrors(StatusCodes.Status400BadRequest, StatusCodes.Status401Unauthorized)
+        .WithNoStore()
         .AllowAnonymous()
         .RequireRateLimiting(RateLimitingPolicies.Authentication);
     }

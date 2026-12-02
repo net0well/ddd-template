@@ -318,6 +318,27 @@ public sealed class TodosTests(IntegrationTestWebAppFactory factory) : BaseInteg
         response.StatusCode.ShouldBe(HttpStatusCode.BadRequest);
     }
 
+    // A number or a list of names would otherwise sort by another field without a word ("description,dueDate" is
+    // Priority).
+    [Theory]
+    [InlineData("7", HttpStatusCode.BadRequest)]
+    [InlineData("description,dueDate", HttpStatusCode.BadRequest)]
+    [InlineData("dueDate", HttpStatusCode.OK)]
+    public async Task GetTodos_Should_AcceptOnlyTheNamesOfTheSortFields(string sortColumn, HttpStatusCode expected)
+    {
+        // Arrange
+        (_, AccessTokens tokens) = await RegisterAndLoginAsync();
+        Authenticate(tokens.AccessToken);
+
+        // Act
+        HttpResponseMessage response = await HttpClient.GetAsync(
+            $"api/v1/todos?sortColumn={Uri.EscapeDataString(sortColumn)}",
+            TestContext.Current.CancellationToken);
+
+        // Assert
+        response.StatusCode.ShouldBe(expected);
+    }
+
     private async Task<Guid> CreateTodoAsync(string description)
     {
         HttpResponseMessage response = await HttpClient.PostAsJsonAsync("api/v1/todos", new { description, priority = 1 });
