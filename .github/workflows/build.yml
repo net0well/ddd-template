@@ -42,5 +42,10 @@ jobs:
       - name: Test
         run: dotnet test --solution CleanArchitecture.slnx --configuration Release --no-restore --no-build
 
+      # The API is the only project that is deployed.
       - name: Publish
-        run: dotnet publish CleanArchitecture.slnx --configuration Release --no-restore --no-build
+        run: dotnet publish src/Web.Api/Web.Api.csproj --configuration Release --no-restore --no-build
+
+      # Checks that the image still builds (nothing is pushed).
+      - name: Docker build
+        run: docker build -f src/Web.Api/Dockerfile .
