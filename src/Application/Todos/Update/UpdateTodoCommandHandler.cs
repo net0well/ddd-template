@@ -32,7 +32,9 @@ internal sealed class UpdateTodoCommandHandler(
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
-        await cache.RemoveAsync(TodoCacheKeys.ById(todoItem.UserId, todoItem.Id), cancellationToken);
+        // Not the request's token: the change is committed, and a caller that gave up meanwhile must not leave the
+        // stale copy to be served, on every instance, until it expires.
+        await cache.RemoveAsync(TodoCacheKeys.ById(todoItem.UserId, todoItem.Id), CancellationToken.None);
 
         return CommandResult.Ok();
     }

@@ -65,6 +65,29 @@ public sealed class CompleteTodoCommandHandlerTests : BaseHandlerTest
         (await _cache.GetOrCreateAsync(cacheKey, _ => ValueTask.FromResult("recomputed"), cancellationToken: TestContext.Current.CancellationToken)).ShouldBe("recomputed");
     }
 
+    [Fact]
+    public async Task Handle_Should_InvalidateTheCache_WhenTheCallerGivesUpAfterTheCommit()
+    {
+        // Arrange: the client disconnects (or times out) just as the change is committed
+        TodoItem todoItem = ExistingTodo();
+        HybridCache cache = Substitute.For<HybridCache>();
+        var handler = new CompleteTodoCommandHandler(_todoItems, UnitOfWork, UserContext, Clock, cache);
+        using var request = new CancellationTokenSource();
+        UnitOfWork.SaveChangesAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+        {
+            await request.CancelAsync();
+            return 1;
+        });
+
+        // Act
+        await handler.Handle(new CompleteTodoCommand(todoItem.Id), request.Token);
+
+        // Assert: the change is committed, so its stale copy must go even though the caller is gone
+        await cache.Received(1).RemoveAsync(
+            TodoCacheKeys.ById(CurrentUserId, todoItem.Id),
+            Arg.Is<CancellationToken>(token => !token.IsCancellationRequested));
+    }
+
     private TodoItem ExistingTodo()
     {
         var todoItem = TodoItem.Create(CurrentUserId, "Finish me", Priority.Normal, null, []);

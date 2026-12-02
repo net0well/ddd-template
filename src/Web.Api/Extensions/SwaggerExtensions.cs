@@ -20,7 +20,8 @@ internal static class SwaggerExtensions
         Every response — including errors — is `{ "success", "data", "notifications", "traceId" }`; every problem
         of a request is reported at once in `notifications`, each with a `key`, a `message` and a `type`.
         A creation answers 201 with the new id in `data` and its URL in the `Location` header.
-        The notification `type` decides the status code:
+        The HTTP status code is authoritative; each notification's `type` describes the problem. When an operation
+        rejects a request, the status follows its notifications:
 
         | type | status |
         |---|---|
@@ -31,9 +32,13 @@ internal static class SwaggerExtensions
         | `Conflict` | 409 |
         | `Failure` | 500 |
 
+        Other errors keep their own status, with the closest type: 405, and 422 for an idempotency key already used
+        for another request, are `Validation`; 429 is `BusinessRule`.
+
         ### Tracing
         `traceId` (and the `Correlation-Id` response header) identifies the request in the logs and traces:
-        Grafana → Explore → Loki `{service_name="Web.Api"} | trace_id="<traceId>"`, or search it in Tempo.
+        Grafana → Explore → Loki `{service_name="<service name>"} | trace_id="<traceId>"`, or search it in Tempo.
+        The service name is `OTEL_SERVICE_NAME`, or the application name when it is not set.
         Send your own `Correlation-Id` header to propagate a correlation id from the caller.
 
         ### Idempotency

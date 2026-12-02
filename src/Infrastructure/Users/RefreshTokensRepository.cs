@@ -7,6 +7,8 @@ namespace Infrastructure.Users;
 
 internal sealed class RefreshTokensRepository(ApplicationDbContext context) : IRefreshTokensRepository, IInjectScoped
 {
+    private const int CleanupBatchSize = 5_000;
+
     public Task<RefreshToken?> GetByTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default) =>
         context.RefreshTokens.SingleOrDefaultAsync(rt => rt.TokenHash == tokenHash, cancellationToken);
 
@@ -20,8 +22,25 @@ internal sealed class RefreshTokensRepository(ApplicationDbContext context) : IR
 
     public void Add(RefreshToken refreshToken) => context.RefreshTokens.Add(refreshToken);
 
-    public Task<int> DeleteExpiredAsync(DateTime expiredBeforeUtc, CancellationToken cancellationToken = default) =>
-        context.RefreshTokens
-            .Where(rt => rt.ExpiresOnUtc < expiredBeforeUtc)
-            .ExecuteDeleteAsync(cancellationToken);
+    public async Task<int> DeleteExpiredAsync(DateTime expiredBeforeUtc, CancellationToken cancellationToken = default)
+    {
+        int total = 0;
+        int deleted;
+
+        // In chunks, to keep each statement short: one DELETE of a large backlog would hold its locks, and grow the
+        // WAL, for as long as it runs.
+        do
+        {
+            deleted = await context.RefreshTokens
+                .Where(rt => rt.ExpiresOnUtc < expiredBeforeUtc)
+                .OrderBy(rt => rt.ExpiresOnUtc)
+                .Take(CleanupBatchSize)
+                .ExecuteDeleteAsync(cancellationToken);
+
+            total += deleted;
+        }
+        while (deleted == CleanupBatchSize);
+
+        return total;
+    }
 }
