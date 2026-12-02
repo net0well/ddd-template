@@ -5,7 +5,7 @@ using SharedKernel.Results;
 
 namespace Application.Users.GetById;
 
-internal sealed class GetUserByIdQueryHandler(IUsersSearchableRepository users, IUserContext userContext)
+internal sealed class GetUserByIdQueryHandler(IUsersRepository users, IUserContext userContext)
     : IQueryHandler<GetUserByIdQuery, UserResponse>
 {
     public async Task<CommandResult<UserResponse>> Handle(GetUserByIdQuery query, CancellationToken cancellationToken)

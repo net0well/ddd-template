@@ -11,16 +11,21 @@ internal static class LoggingExtensions
     private const string ConsoleTemplate =
         "[{Timestamp:HH:mm:ss} {Level:u3}] {TraceId} {SourceContext}: {Message:lj}{NewLine}{Exception}";
 
-    /// <summary>
-    /// Serilog: levels and extra sinks from the <c>Serilog</c> config section; console as readable text in
-    /// Development and as JSON elsewhere; OTLP export when <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> is set.
-    /// </summary>
     // The outbox polls every second; its SQL would drown the command log (Information in Development).
     private static bool IsOutboxPolling(LogEvent logEvent) =>
         logEvent.Properties.TryGetValue("commandText", out LogEventPropertyValue? value) &&
         value is ScalarValue { Value: string sql } &&
         sql.StartsWith($"-- {OutboxDiagnostics.PollingQueryTag}", StringComparison.Ordinal);
 
+    /// <summary>
+    /// Serilog: levels and extra sinks from the <c>Serilog</c> config section; console as readable text in
+    /// Development and as JSON elsewhere; OTLP export when <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> is set.
+    /// </summary>
+    /// <remarks>
+    /// The console is written from a background queue: writing to the console is synchronous and serialized, so under
+    /// load requests would wait for it. If the queue fills up (10,000 events), new events are dropped rather than
+    /// making requests wait. The OTLP sink already sends in batches. The queue is flushed when the host stops.
+    /// </remarks>
     internal static WebApplicationBuilder AddSerilogLogging(this WebApplicationBuilder builder)
     {
         string serviceName = builder.Environment.ApplicationName;
@@ -36,14 +41,17 @@ internal static class LoggingExtensions
                 .Enrich.WithProperty("Application", serviceName)
                 .Filter.ByExcluding(IsOutboxPolling);
 
-            if (isDevelopment)
+            logger.WriteTo.Async(console =>
             {
-                logger.WriteTo.Console(outputTemplate: ConsoleTemplate, formatProvider: null);
-            }
-            else
-            {
-                logger.WriteTo.Console(new RenderedCompactJsonFormatter());
-            }
+                if (isDevelopment)
+                {
+                    console.Console(outputTemplate: ConsoleTemplate, formatProvider: null);
+                }
+                else
+                {
+                    console.Console(new RenderedCompactJsonFormatter());
+                }
+            });
 
             if (exportToOtlp)
             {

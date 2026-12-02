@@ -8,7 +8,7 @@ namespace Application.Users.Logout;
 
 // Access tokens already issued stay valid until they expire (short-lived by design).
 internal sealed class LogoutUserCommandHandler(
-    IRefreshTokensWritableRepository refreshTokens,
+    IRefreshTokensRepository refreshTokens,
     IUnitOfWork unitOfWork,
     IUserContext userContext,
     TimeProvider timeProvider)

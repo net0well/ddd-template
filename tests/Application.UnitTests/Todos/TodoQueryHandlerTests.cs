@@ -10,7 +10,7 @@ namespace Application.UnitTests.Todos;
 
 public sealed class TodoQueryHandlerTests : BaseHandlerTest
 {
-    private readonly ITodoItemsSearchableRepository _todoItems = Substitute.For<ITodoItemsSearchableRepository>();
+    private readonly ITodoItemsRepository _todoItems = Substitute.For<ITodoItemsRepository>();
 
     [Fact]
     public async Task GetById_Should_ReturnNotFound_WhenTodoDoesNotExist()
@@ -62,6 +62,34 @@ public sealed class TodoQueryHandlerTests : BaseHandlerTest
         result.Data!.Items.ShouldHaveSingleItem().Priority.ShouldBe(Priority.Top);
         await _todoItems.Received(1).SearchAsync(
             new TodoItemSearchCriteria(CurrentUserId, "list", TodoItemSortField.Priority, true, 1, 10),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Theory]
+    [InlineData(null, null, TodoItemSortField.CreatedAt, true)]
+    [InlineData("createdAt", null, TodoItemSortField.CreatedAt, true)]
+    [InlineData("description", null, TodoItemSortField.Description, false)]
+    [InlineData("dueDate", null, TodoItemSortField.DueDate, false)]
+    [InlineData("priority", "", TodoItemSortField.Priority, false)]
+    [InlineData(null, "asc", TodoItemSortField.CreatedAt, false)]
+    [InlineData("description", "DESC", TodoItemSortField.Description, true)]
+    public async Task Get_Should_ListNewestFirst_UnlessAnotherOrderIsAsked(
+        string? sortColumn,
+        string? sortOrder,
+        TodoItemSortField expectedField,
+        bool expectedDescending)
+    {
+        // Arrange
+        _todoItems.SearchAsync(Arg.Any<TodoItemSearchCriteria>(), Arg.Any<CancellationToken>())
+            .Returns(new PagedList<TodoItem>([], 1, 10, 0));
+        var handler = new GetTodosQueryHandler(_todoItems, UserContext);
+
+        // Act
+        await handler.Handle(new GetTodosQuery(null, sortColumn, sortOrder, 1, 10), CancellationToken.None);
+
+        // Assert
+        await _todoItems.Received(1).SearchAsync(
+            Arg.Is<TodoItemSearchCriteria>(c => c.SortBy == expectedField && c.SortDescending == expectedDescending),
             Arg.Any<CancellationToken>());
     }
 }

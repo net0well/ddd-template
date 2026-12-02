@@ -5,7 +5,6 @@ using Jobs.Abstractions;
 using Jobs.Dashboard;
 using Jobs.Filters;
 using Jobs.Recurring;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;

@@ -8,7 +8,7 @@ using SharedKernel.Results;
 namespace Application.Todos.Update;
 
 internal sealed class UpdateTodoCommandHandler(
-    ITodoItemsWritableRepository todoItems,
+    ITodoItemsRepository todoItems,
     IUnitOfWork unitOfWork,
     IUserContext userContext,
     HybridCache cache)

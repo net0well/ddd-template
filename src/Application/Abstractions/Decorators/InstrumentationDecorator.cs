@@ -12,7 +12,8 @@ namespace Application.Abstractions.Decorators;
 /// <c>RequestName</c> on everything logged while the handler runs.
 /// </summary>
 /// <remarks>
-/// Success is logged as Information, notifications as Warning (Error when one is a Failure). Exceptions are recorded
+/// Success is logged as Debug: the request log, the span and the metric already record it, and at Information it would
+/// double the log volume. Notifications are logged as Warning (Error when one is a Failure). Exceptions are recorded
 /// on the span and in the metric and rethrown untouched; they are logged once, by whoever handles them (the API's
 /// exception handler, Hangfire, the outbox). A cancellation requested by the caller is <c>cancelled</c>, not an error.
 /// </remarks>
@@ -176,6 +177,6 @@ internal static partial class InstrumentationDecorator
             : "rejected";
     }
 
-    [LoggerMessage(EventId = 1, Level = LogLevel.Information, Message = "{RequestName} succeeded in {ElapsedMilliseconds:0.0} ms")]
+    [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "{RequestName} succeeded in {ElapsedMilliseconds:0.0} ms")]
     private static partial void LogSucceeded(ILogger logger, string requestName, double elapsedMilliseconds);
 }

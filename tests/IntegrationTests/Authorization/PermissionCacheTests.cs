@@ -33,7 +33,7 @@ public sealed class PermissionCacheTests(IntegrationTestWebAppFactory factory) :
     {
         using IServiceScope scope = Factory.Services.CreateScope();
 
-        User user = (await scope.ServiceProvider.GetRequiredService<IUsersWritableRepository>().GetByIdAsync(userId))
+        User user = (await scope.ServiceProvider.GetRequiredService<IUsersRepository>().GetByIdAsync(userId))
             .ShouldNotBeNull();
         user.AssignRole(role);
 

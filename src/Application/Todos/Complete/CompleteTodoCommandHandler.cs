@@ -8,7 +8,7 @@ using SharedKernel.Results;
 namespace Application.Todos.Complete;
 
 internal sealed class CompleteTodoCommandHandler(
-    ITodoItemsWritableRepository todoItems,
+    ITodoItemsRepository todoItems,
     IUnitOfWork unitOfWork,
     IUserContext userContext,
     TimeProvider timeProvider,

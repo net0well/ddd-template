@@ -85,8 +85,8 @@ namespace Infrastructure.Database.Migrations
                     b.HasKey("Id")
                         .HasName("pk_todo_items");
 
-                    b.HasIndex("UserId")
-                        .HasDatabaseName("ix_todo_items_user_id");
+                    b.HasIndex("UserId", "CreatedOnUtc", "Id")
+                        .HasDatabaseName("ix_todo_items_user_id_created_on_utc_id");
 
                     b.ToTable("todo_items", "public");
                 });
@@ -131,6 +131,9 @@ namespace Infrastructure.Database.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_refresh_tokens");
+
+                    b.HasIndex("ExpiresOnUtc")
+                        .HasDatabaseName("ix_refresh_tokens_expires_on_utc");
 
                     b.HasIndex("TokenHash")
                         .IsUnique()

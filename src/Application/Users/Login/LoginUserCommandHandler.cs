@@ -7,9 +7,8 @@ using SharedKernel.Results;
 namespace Application.Users.Login;
 
 internal sealed class LoginUserCommandHandler(
-    IUsersSearchableRepository users,
-    IUsersWritableRepository writableUsers,
-    IRefreshTokensWritableRepository refreshTokens,
+    IUsersRepository users,
+    IRefreshTokensRepository refreshTokens,
     IUnitOfWork unitOfWork,
     IPasswordHasher passwordHasher,
     ITokenProvider tokenProvider,
@@ -37,11 +36,12 @@ internal sealed class LoginUserCommandHandler(
             timeProvider.GetUtcNow().UtcDateTime,
             tokenProvider.RefreshTokenLifetime));
 
+        // The user is tracked but still unchanged: this saves only the session.
         await unitOfWork.SaveChangesAsync(cancellationToken);
 
         if (verification == PasswordVerificationResult.SuccessRehashNeeded)
         {
-            await UpgradePasswordHashAsync(user.Id, command.Password, cancellationToken);
+            await UpgradePasswordHashAsync(user, command.Password, cancellationToken);
         }
 
         return CommandResult.Ok(new AccessTokensResponse(tokenProvider.Create(user), refreshToken));
@@ -53,16 +53,9 @@ internal sealed class LoginUserCommandHandler(
     /// upgrade wins and the others find the user already changed (optimistic concurrency) — their logins must
     /// succeed all the same.
     /// </summary>
-    private async Task UpgradePasswordHashAsync(Guid userId, string password, CancellationToken cancellationToken)
+    private async Task UpgradePasswordHashAsync(User user, string password, CancellationToken cancellationToken)
     {
-        User? tracked = await writableUsers.GetByIdAsync(userId, cancellationToken);
-
-        if (tracked is null)
-        {
-            return;
-        }
-
-        tracked.ChangePasswordHash(passwordHasher.Hash(password));
+        user.ChangePasswordHash(passwordHasher.Hash(password));
 
         try
         {

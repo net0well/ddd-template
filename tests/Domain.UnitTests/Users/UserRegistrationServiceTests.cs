@@ -4,7 +4,7 @@ namespace Domain.UnitTests.Users;
 
 public sealed class UserRegistrationServiceTests
 {
-    private readonly IUsersSearchableRepository _users = Substitute.For<IUsersSearchableRepository>();
+    private readonly IUsersRepository _users = Substitute.For<IUsersRepository>();
 
     [Fact]
     public async Task RegisterAsync_Should_NotifyConflict_WhenTheEmailIsInUse()

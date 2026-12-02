@@ -2,7 +2,6 @@ using System.Reflection;
 using Application.Abstractions.Messaging;
 using NetArchTest.Rules;
 using SharedKernel.DependencyInjection;
-using SharedKernel.Persistence;
 using SharedKernel.Primitives;
 using Shouldly;
 
@@ -14,33 +13,46 @@ public class ConventionTests : BaseTest
 {
     private static readonly Type[] InjectionMarkers = [typeof(IInjectScoped), typeof(IInjectTransient), typeof(IInjectSingleton)];
 
+    // Declared in Domain, next to the aggregate, and named after it: I{Aggregates}Repository.
     [Fact]
     public void RepositoryInterfaces_Should_LiveInDomain_AndFollowTheNamingConvention()
     {
-        Type[] searchable = [.. DomainAssembly.GetTypes().Where(t => t.IsInterface && t.IsAssignableTo(typeof(ISearchableRepository)))];
-        Type[] writable = [.. DomainAssembly.GetTypes().Where(t => t.IsInterface && t.IsAssignableTo(typeof(IWritableRepository)))];
+        Type[] repositories = [.. AllTypes().Where(type => type.IsInterface && IsRepository(type))];
 
-        searchable.ShouldNotBeEmpty();
-        writable.ShouldNotBeEmpty();
-        searchable.ShouldAllBe(t => t.Name.StartsWith('I') && t.Name.EndsWith("SearchableRepository", StringComparison.Ordinal));
-        writable.ShouldAllBe(t => t.Name.StartsWith('I') && t.Name.EndsWith("WritableRepository", StringComparison.Ordinal));
+        repositories.ShouldNotBeEmpty();
+        repositories.ShouldAllBe(type => type.Assembly == DomainAssembly && type.Name.StartsWith('I'));
+    }
+
+    // No generic repository: each one offers only what the use cases of its aggregate need.
+    [Fact]
+    public void Repositories_Should_NotBeGeneric()
+    {
+        string[] generic = [.. AllTypes().Where(type => IsRepository(type) && type.IsGenericType).Select(type => type.Name)];
+
+        generic.ShouldBeEmpty();
+    }
+
+    // A repository loads and stores whole aggregates: it deals only in aggregate roots, never in the entities inside
+    // them, and stores a single root, which no other repository stores.
+    [Fact]
+    public void Repositories_Should_EachStoreOneAggregateRoot()
+    {
+        Type[] repositories = [.. DomainRepositories()];
+
+        repositories.SelectMany(EntitiesIn).ShouldAllBe(type => type.IsAssignableTo(typeof(AggregateRoot)));
+
+        Type[][] stored = [.. repositories.Select(repository => StoredBy(repository).ToArray())];
+        stored.ShouldAllBe(roots => roots.Length == 1);
+        stored.SelectMany(roots => roots).ShouldBeUnique();
     }
 
     [Fact]
-    public void RepositoryImplementations_Should_BeInternalSealed_InInfrastructure()
+    public void Repositories_Should_BeImplementedOnce_ByAnInternalSealedClass_InInfrastructure()
     {
-        TestResult result = Types.InAssembly(InfrastructureAssembly)
-            .That()
-            .ImplementInterface(typeof(ISearchableRepository))
-            .Or()
-            .ImplementInterface(typeof(IWritableRepository))
-            .Should()
-            .BeSealed()
-            .And()
-            .NotBePublic()
-            .GetResult();
+        Type[] implementations = [.. AllTypes().Where(type => type is { IsClass: true, IsAbstract: false } && IsRepository(type))];
 
-        result.IsSuccessful.ShouldBeTrue($"Offending types: {string.Join(", ", result.FailingTypeNames ?? [])}");
+        implementations.ShouldAllBe(type => type.Assembly == InfrastructureAssembly && type.IsSealed && !type.IsPublic);
+        DomainRepositories().ShouldAllBe(repository => implementations.Count(type => type.IsAssignableTo(repository)) == 1);
     }
 
     [Fact]
@@ -86,4 +98,31 @@ public class ConventionTests : BaseTest
 
     private static Assembly[] AllAssemblies() =>
         [SharedKernelAssembly, DomainAssembly, ApplicationAssembly, InfrastructureAssembly, JobsAssembly, PresentationAssembly];
+
+    private static IEnumerable<Type> AllTypes() => AllAssemblies().SelectMany(assembly => assembly.GetTypes());
+
+    // By name, ignoring a generic arity (IRepository`1).
+    private static bool IsRepository(Type type) =>
+        type.Name.Split('`')[0].EndsWith("Repository", StringComparison.Ordinal);
+
+    private static IEnumerable<Type> DomainRepositories() =>
+        DomainAssembly.GetTypes().Where(type => type.IsInterface && IsRepository(type));
+
+    // Entities a repository takes or returns, also inside Task<>, IReadOnlyList<>, PagedList<>...
+    private static IEnumerable<Type> EntitiesIn(Type repository) =>
+        repository.GetMethods()
+            .SelectMany(method => method.GetParameters().Select(parameter => parameter.ParameterType).Append(method.ReturnType))
+            .SelectMany(Unwrap)
+            .Where(type => type.IsAssignableTo(typeof(Entity)));
+
+    // The root a repository stores is the one its methods take (Add, Remove).
+    private static IEnumerable<Type> StoredBy(Type repository) =>
+        repository.GetMethods()
+            .SelectMany(method => method.GetParameters())
+            .Select(parameter => parameter.ParameterType)
+            .Where(type => type.IsAssignableTo(typeof(Entity)))
+            .Distinct();
+
+    private static IEnumerable<Type> Unwrap(Type type) =>
+        type.IsGenericType ? type.GetGenericArguments().SelectMany(Unwrap) : [type];
 }

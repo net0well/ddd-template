@@ -7,7 +7,7 @@ using SharedKernel.Results;
 namespace Application.Todos.GetById;
 
 internal sealed class GetTodoByIdQueryHandler(
-    ITodoItemsSearchableRepository todoItems,
+    ITodoItemsRepository todoItems,
     IUserContext userContext,
     HybridCache cache)
     : IQueryHandler<GetTodoByIdQuery, TodoResponse>

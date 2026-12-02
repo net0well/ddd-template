@@ -14,7 +14,7 @@ public sealed class SessionAndEventHandlerTests : BaseHandlerTest
     public async Task Logout_Should_RevokeEveryActiveTokenOfTheCurrentUser()
     {
         // Arrange
-        IRefreshTokensWritableRepository refreshTokens = Substitute.For<IRefreshTokensWritableRepository>();
+        IRefreshTokensRepository refreshTokens = Substitute.For<IRefreshTokensRepository>();
         RefreshToken[] sessions =
         [
             RefreshToken.Issue(CurrentUserId, "a", UtcNow, TimeSpan.FromDays(1)),

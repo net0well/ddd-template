@@ -9,7 +9,7 @@ namespace Application.UnitTests.Todos;
 
 public sealed class CompleteTodoCommandHandlerTests : BaseHandlerTest
 {
-    private readonly ITodoItemsWritableRepository _todoItems = Substitute.For<ITodoItemsWritableRepository>();
+    private readonly ITodoItemsRepository _todoItems = Substitute.For<ITodoItemsRepository>();
     private readonly HybridCache _cache = CreateCache();
     private readonly CompleteTodoCommandHandler _handler;
 

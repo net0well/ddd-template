@@ -52,7 +52,7 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
         using IServiceScope scope = Factory.Services.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
         var invalid = TodoItem.Create(Guid.CreateVersion7(), string.Empty, Priority.Low, null, []);
-        scope.ServiceProvider.GetRequiredService<ITodoItemsWritableRepository>().Add(invalid);
+        scope.ServiceProvider.GetRequiredService<ITodoItemsRepository>().Add(invalid);
 
         // Act & Assert
         InvalidOperationException exception = await Should.ThrowAsync<InvalidOperationException>(
@@ -94,7 +94,7 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
     }
 
     private static async Task<TodoItem> LoadTrackedAsync(IServiceScope scope, Guid todoId, Guid userId) =>
-        (await scope.ServiceProvider.GetRequiredService<ITodoItemsWritableRepository>().GetByIdAsync(todoId, userId))
+        (await scope.ServiceProvider.GetRequiredService<ITodoItemsRepository>().GetByIdAsync(todoId, userId))
         .ShouldNotBeNull();
 
     private async Task<(Guid UserId, Guid TodoId)> CreatePersistedTodoAsync()
@@ -103,7 +103,7 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
 
         using IServiceScope scope = Factory.Services.CreateScope();
         var todoItem = TodoItem.Create(userId, "Concurrency", Priority.Low, null, []);
-        scope.ServiceProvider.GetRequiredService<ITodoItemsWritableRepository>().Add(todoItem);
+        scope.ServiceProvider.GetRequiredService<ITodoItemsRepository>().Add(todoItem);
         await scope.ServiceProvider.GetRequiredService<IUnitOfWork>().SaveChangesAsync();
 
         return (userId, todoItem.Id);
@@ -113,7 +113,7 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
     {
         using IServiceScope scope = Factory.Services.CreateScope();
         IUnitOfWork unitOfWork = scope.ServiceProvider.GetRequiredService<IUnitOfWork>();
-        IUsersWritableRepository users = scope.ServiceProvider.GetRequiredService<IUsersWritableRepository>();
+        IUsersRepository users = scope.ServiceProvider.GetRequiredService<IUsersRepository>();
 
         return await unitOfWork.ExecuteInTransactionAsync(async cancellationToken =>
         {
@@ -130,7 +130,7 @@ public sealed class UnitOfWorkTests(IntegrationTestWebAppFactory factory) : Base
     {
         using IServiceScope scope = Factory.Services.CreateScope();
 
-        return await scope.ServiceProvider.GetRequiredService<IUsersSearchableRepository>()
+        return await scope.ServiceProvider.GetRequiredService<IUsersRepository>()
             .ExistsByEmailAsync(Email.Create(email));
     }
 

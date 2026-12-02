@@ -11,8 +11,8 @@ Dependencies point inward: `Web.Api → Infrastructure, Jobs → Application →
 
 | Project | Contains |
 |---|---|
-| **SharedKernel** | Building blocks with no dependencies: `Primitives` (`Entity`, `AggregateRoot`, `ValueObject` — UUID v7 ids — and `IAuditable`), `Notifications` (`Notification`, `Notifiable`), `Results` (`CommandResult`), `Pagination` (`PagedList`), `Events`, `Persistence` (repository markers), `DependencyInjection` (`IInjectScoped` / `IInjectTransient` / `IInjectSingleton`). Time comes from .NET's `TimeProvider` (`FakeTimeProvider` in tests). |
-| **Domain** | Aggregates with behavior and private setters, value objects (`Email`), error catalogs, domain events, repository interfaces (`I{Aggregates}SearchableRepository` / `I{Aggregates}WritableRepository`), domain services (`UserRegistrationService`). |
+| **SharedKernel** | Building blocks with no dependencies: `Primitives` (`Entity`, `AggregateRoot`, `ValueObject` — UUID v7 ids — and `IAuditable`), `Notifications` (`Notification`, `Notifiable`), `Results` (`CommandResult`), `Pagination` (`PagedList`), `Events`, `DependencyInjection` (`IInjectScoped` / `IInjectTransient` / `IInjectSingleton`). Time comes from .NET's `TimeProvider` (`FakeTimeProvider` in tests). |
+| **Domain** | Aggregates with behavior and private setters, value objects (`Email`), error catalogs, domain events, repository interfaces (`I{Aggregates}Repository`, one per aggregate root), domain services (`UserRegistrationService`). |
 | **Application** | One folder per use case (command/query, handler, validator, response). Pipeline decorators: instrumentation (log, span, metric) → validation → transaction. `IUnitOfWork`, `IJobScheduler`, `IIdempotencyStore`, auth abstractions. No EF Core, Hangfire or Serilog. |
 | **Infrastructure** | EF Core + PostgreSQL (snake_case), repository implementations, `UnitOfWork`, migrations, optimistic concurrency, transactional outbox, auditing interceptor, JWT + refresh tokens, versioned password hashing, permissions, FusionCache (as `HybridCache`) with Redis, idempotency keys. |
 | **Jobs** | Hangfire: PostgreSQL storage (schema `hangfire`), server, dashboard with Basic auth, `JobBase` + auto-scheduled recurring jobs, `CommandJob<T>` behind `IJobScheduler`. |
@@ -77,10 +77,20 @@ does, for the password-hash upgrade, so concurrent logins never fail because of 
 
 ### Repositories and unit of work
 
-No generic repository. Each aggregate has a read side (`ITodoItemsSearchableRepository`: untracked queries) and/or a
-write side (`ITodoItemsWritableRepository`: loads for change, adds, removes). Repositories never save —
-`IUnitOfWork.SaveChangesAsync` commits everything the use case changed. A command marked `ITransactionalCommand`
-runs in one transaction, committed only when it succeeds.
+One repository per aggregate root — `ITodoItemsRepository`, `IUsersRepository`, `IRefreshTokensRepository` —
+declared in Domain and implemented in Infrastructure. No generic repository: each offers only what the use cases of
+its aggregate need. Commands and queries use the same repositories.
+
+- **Loading** (`GetByIdAsync`, `GetByEmailAsync`…) returns the aggregate tracked: the handler calls its methods and
+  `IUnitOfWork.SaveChangesAsync` saves what changed, checking its `xmin` version and writing its domain events to the
+  outbox.
+- **Listing** (`SearchAsync`) returns untracked items, for reading only: changes made to them are not saved. To
+  change an item, load it.
+- **Saving** is never a repository's job: `IUnitOfWork.SaveChangesAsync` commits everything the use case changed,
+  and only commands have it — a query never commits. A command marked `ITransactionalCommand` runs in one
+  transaction, committed only when it succeeds.
+
+Architecture tests enforce these rules.
 
 ### Domain services
 
@@ -233,6 +243,28 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 - **Rate limits are per instance** (kept in memory): with three instances a client gets up to three times the
   configured limit. For a strict global limit, enforce it at the gateway or with a distributed limiter.
 
+## Performance
+
+- **Indexes follow the queries.** A user's to-do list in the default order (newest first) is read straight from the
+  `(user_id, created_on_utc, id)` index, with no sort: in a test with a user owning 200,000 items, a page took
+  0.04 ms instead of 67–85 ms. Sorting by another field (`description`, `dueDate`, `priority`) sorts the user's items
+  in memory, which is negligible for hundreds of items; give it an index of its own only if large lists are often
+  sorted that way, since every index slows every write a little. On a large table in production, create indexes
+  with `IsCreatedConcurrently()` (Npgsql) so that writes are not blocked while they build.
+- **Paging.** The page is read first and the total is counted only when the page is full or past the end; a partial
+  last page already tells it. Offset paging still reads every row before the page (page 2,000 of that list: ~30 ms):
+  for very large lists or infinite scroll, use keyset paging — `WHERE (created_on_utc, id) < (@lastCreatedOn,
+  @lastId)`, served by the same index — and drop the total.
+- **Text search.** `search` is an `ILIKE '%term%'` within the user's own items, which the user filter keeps small.
+  If searching a large set gets slow, a trigram index serves it: `CREATE EXTENSION pg_trgm;` and a GIN index on
+  `description` with `gin_trgm_ops`.
+- **Database connections.** Npgsql pools up to 100 connections by default (`Maximum Pool Size`), and the API,
+  Hangfire and the health check all open connections. With several instances their sum can exceed PostgreSQL's
+  `max_connections` (100 by default): set `Maximum Pool Size` in the connection string to fit, or put PgBouncer in
+  front of the database when scaling out.
+- **Login** is CPU-heavy by design (PBKDF2, 210,000 iterations); the authentication rate limit also bounds how much
+  CPU a client can make it spend.
+
 ## Getting started
 
 ```bash
@@ -275,10 +307,12 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
 
 ## Observability
 
-- **Logs** — Serilog. Console: readable text with the trace id in Development, JSON elsewhere. When
-  `OTEL_EXPORTER_OTLP_ENDPOINT` is set (docker compose sets it), logs are also exported over OTLP to **Loki**.
-  Levels are configured in the `Serilog` section of `appsettings*.json`. The outbox polling query is left out of
-  the SQL log, which would otherwise get a line every second in Development.
+- **Logs** — Serilog. Console: readable text with the trace id in Development, JSON elsewhere, written from a
+  background queue so that requests never wait for it. When `OTEL_EXPORTER_OTLP_ENDPOINT` is set (docker compose
+  sets it), logs are also exported over OTLP to **Loki**. Levels are configured in the `Serilog` section of
+  `appsettings*.json`. A request logs one line at Information; the success of its command or query is logged at
+  Debug (rejections and failures at Warning and Error). The outbox polling query is left out of the SQL log, which
+  would otherwise get a line every second in Development.
 - **Traces and metrics** — OpenTelemetry (ASP.NET Core, HttpClient, Npgsql, FusionCache, runtime, one trace per
   job, outbox deliveries) exported over OTLP to **Tempo** and **Prometheus**. Every command and query is a span of
   its own and is measured by the `application.request.duration` histogram (tags `request.name`, `request.kind`
@@ -286,6 +320,11 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
   rules, not found or conflicts; `failure` when a `Failure` notification is among them; `exception`; `cancelled`
   when the caller gave up, which is not an error). Notifications are logged structured (`Key`, `Message`, `Type`),
   so they can be queried in Loki.
+- **Sampling** — every trace is kept by default. Under heavy traffic set `OTEL_TRACES_SAMPLER_ARG` (0–1, e.g. `0.1`)
+  to keep that share of the traces that start here; a request that arrives with a sampling decision (`traceparent`)
+  keeps it. Metrics are not sampled, and logs keep the trace id of every request. Sampling at the start drops failed
+  requests in the same proportion: to keep every failed trace, sample in the OpenTelemetry Collector (tail
+  sampling) instead.
 - **Finding a request** — take the `traceId` from the response and, in Grafana → Explore:
   - Loki: `{service_name="Web.Api"} | trace_id="<traceId>"` — every log of that request, including the delivery of
     its domain events;
@@ -332,7 +371,8 @@ dotnet test --solution CleanArchitecture.slnx    # Docker must be running (Testc
   their retries, unit of work and optimistic concurrency, outbox (delivery, retries, timeouts, dead letters,
   concurrent processors, cleanup), auditing, refresh-token concurrency, password hashing, dependency-injection
   markers. The outbox processor is off in tests; they deliver it explicitly.
-- `ArchitectureTests` — layer dependencies and conventions (handlers, validators, domain event names, jobs).
+- `ArchitectureTests` — layer dependencies and conventions (handlers, validators, domain event names, jobs; one
+  non-generic repository per aggregate root; queries never use the unit of work).
 
 The tests use xUnit v3 on Microsoft.Testing.Platform (`global.json` selects it for `dotnet test`); each test
 project is also an executable that can be run directly. Tests pass `TestContext.Current.CancellationToken` to

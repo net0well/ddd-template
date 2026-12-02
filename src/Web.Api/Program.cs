@@ -55,8 +55,11 @@ try
     app.UseSecurityHeaders();
     app.UseCors();
     app.UseAuthentication();
-    app.UseAuthorization();
+
+    // After authentication, which tells whose limit it is (user or IP), and before authorization: requests over the
+    // limit are turned away before permissions are looked up, and anonymous ones are limited too.
     app.UseRateLimiter();
+    app.UseAuthorization();
     app.UseIdempotentRequests();
 
     app.MapEndpoints(app.MapGroup(EndpointExtensions.ApiRoutePrefix));

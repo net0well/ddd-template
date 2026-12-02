@@ -128,6 +128,20 @@ public sealed class InstrumentationDecoratorTests : IDisposable
     }
 
     [Fact]
+    public async Task Instrumentation_Should_LogSuccess_AtDebug_SinceTheRequestLogAlreadyRecordsIt()
+    {
+        // Arrange
+        var logger = new StateCapturingLogger();
+        _innerHandler.Handle(Arg.Any<InstrumentedCommand>(), Arg.Any<CancellationToken>()).Returns(CommandResult.Ok());
+
+        // Act
+        await CreateDecorator(logger).Handle(new InstrumentedCommand(), CancellationToken.None);
+
+        // Assert
+        logger.Entries.ShouldHaveSingleItem().Level.ShouldBe(LogLevel.Debug);
+    }
+
+    [Fact]
     public async Task Instrumentation_Should_LogTheNotifications_ForSerilogToKeepThemStructured()
     {
         // Arrange

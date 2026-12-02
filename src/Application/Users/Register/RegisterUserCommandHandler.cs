@@ -8,7 +8,7 @@ namespace Application.Users.Register;
 
 internal sealed class RegisterUserCommandHandler(
     UserRegistrationService registrationService,
-    IUsersWritableRepository users,
+    IUsersRepository users,
     IUnitOfWork unitOfWork,
     IPasswordHasher passwordHasher)
     : ICommandHandler<RegisterUserCommand, Guid>

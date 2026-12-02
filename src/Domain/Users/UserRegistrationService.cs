@@ -10,7 +10,7 @@ namespace Domain.Users;
 /// <remarks>
 /// A domain service decides; it does not save or send anything. The handler persists what it returns.
 /// </remarks>
-public sealed class UserRegistrationService(IUsersSearchableRepository users) : IInjectScoped
+public sealed class UserRegistrationService(IUsersRepository users) : IInjectScoped
 {
     /// <summary>
     /// Builds the user and applies the registration rules. Persist it only when <see cref="Notifiable.IsValid"/>.
