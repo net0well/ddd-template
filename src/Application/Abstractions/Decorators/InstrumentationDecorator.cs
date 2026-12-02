@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Application.Abstractions.Data;
 using Application.Abstractions.Diagnostics;
 using Application.Abstractions.Messaging;
 using Microsoft.Extensions.Logging;
@@ -16,11 +17,15 @@ namespace Application.Abstractions.Decorators;
 /// double the log volume. Notifications are logged as Warning (Error when one is a Failure). Exceptions are recorded
 /// on the span and in the metric and rethrown untouched; they are logged once, by whoever handles them (the API's
 /// exception handler, Hangfire, the outbox). A cancellation requested by the caller is <c>cancelled</c>, not an error.
+/// A <see cref="DataConflictException"/> (another request saved a conflicting change first: "reload and try again")
+/// is <c>rejected</c>, not an error, and rethrown untouched: like any exception, it is logged once, by whoever
+/// answers it (the API's exception handler logs the 409 at Warning; Hangfire retries the job).
 /// </remarks>
 internal static partial class InstrumentationDecorator
 {
     private const string CommandKind = "command";
     private const string QueryKind = "query";
+    private const string RejectedOutcome = "rejected";
     private const string FailureOutcome = "failure";
     private const string CancelledOutcome = "cancelled";
 
@@ -155,6 +160,14 @@ internal static partial class InstrumentationDecorator
             activity?.SetTag("request.outcome", CancelledOutcome);
             throw;
         }
+        catch (DataConflictException)
+        {
+            // Another request saved a conflicting change first: an expected outcome, so nothing that would feed an
+            // error-rate alert.
+            metrics.RecordRequest(requestName, requestKind, RejectedOutcome, Stopwatch.GetElapsedTime(startedAt));
+            activity?.SetTag("request.outcome", RejectedOutcome);
+            throw;
+        }
         catch (Exception exception)
         {
             metrics.RecordRequest(requestName, requestKind, "exception", Stopwatch.GetElapsedTime(startedAt));
@@ -174,7 +187,7 @@ internal static partial class InstrumentationDecorator
 
         return result.Notifications.Any(notification => notification.Type == NotificationType.Failure)
             ? FailureOutcome
-            : "rejected";
+            : RejectedOutcome;
     }
 
     [LoggerMessage(EventId = 1, Level = LogLevel.Debug, Message = "{RequestName} succeeded in {ElapsedMilliseconds:0.0} ms")]

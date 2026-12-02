@@ -15,7 +15,10 @@ try
 {
     WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 
-    builder.AddSerilogLogging();
+    // OTEL_SERVICE_NAME, or else the application name: the name of the logs, traces and metrics, and of the cache.
+    string serviceName = builder.Configuration.GetServiceName();
+
+    builder.AddSerilogLogging(serviceName);
 
     builder.Services
         .AddApplication()
@@ -24,7 +27,7 @@ try
         .AddJobs(builder.Configuration);
 
     builder.Services.AddSwaggerWithAuth();
-    builder.Services.AddObservability(builder.Configuration, builder.Environment.ApplicationName);
+    builder.Services.AddObservability(builder.Configuration, serviceName);
     builder.Services.AddForwardedHeadersInternal(builder.Configuration);
     builder.Services.AddRateLimitingInternal(builder.Configuration);
     builder.Services.AddCorsInternal(builder.Configuration);

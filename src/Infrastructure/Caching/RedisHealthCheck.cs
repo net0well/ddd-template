@@ -11,6 +11,10 @@ internal sealed class RedisHealthCheck(RedisConnection redis) : IHealthCheck
 {
     private const string Unreachable = "Redis is unreachable: caching per instance, without the backplane.";
 
+    // A Redis that is connected but not answering would otherwise hold the probe until the client's own timeout,
+    // past the 1 s within which readiness probes usually expect an answer.
+    private static readonly TimeSpan PingTimeout = TimeSpan.FromMilliseconds(500);
+
     public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context,
         CancellationToken cancellationToken = default)
@@ -32,7 +36,9 @@ internal sealed class RedisHealthCheck(RedisConnection redis) : IHealthCheck
 
         try
         {
-            TimeSpan latency = await connection.GetDatabase().PingAsync();
+            // The client takes no cancellation token: the wait is bounded here instead. A PING given up on still ends
+            // on its own, answered or timed out by the client.
+            TimeSpan latency = await connection.GetDatabase().PingAsync().WaitAsync(PingTimeout, cancellationToken);
 
             return HealthCheckResult.Healthy(data: new Dictionary<string, object> { ["latencyMs"] = latency.TotalMilliseconds });
         }

@@ -6,16 +6,25 @@ using SharedKernel.Results;
 namespace Jobs.Abstractions;
 
 /// <summary>
-/// Base for recurring jobs: logs start, end and duration, never lets two executions overlap, and turns a
-/// failed <see cref="CommandResult"/> into a job failure, retried only when retrying can help.
+/// Base for recurring jobs: logs start, end and duration, keeps two executions from overlapping (within the limit
+/// below), and turns a failed <see cref="CommandResult"/> into a job failure, retried only when retrying can help.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Executions do not overlap as long as each one takes less than the storage's distributed-lock timeout (10
+/// minutes, see <see cref="DependencyInjection.CreateStorageOptions"/>). The lock is not renewed while the job runs:
+/// past that timeout it is taken to be abandoned, and the next execution takes it over while the first one is still
+/// running. A job that may run longer must tolerate a concurrent run, or the timeout must be raised.
+/// </para>
+/// <para>
 /// Declare the retries on the derived class with
 /// <c>[AutomaticRetry(Attempts = n, ExceptOn = new[] { typeof(PermanentJobFailureException) })]</c>: without
 /// <c>ExceptOn</c>, a job rejected for good would be retried anyway (an architecture test checks it).
+/// </para>
 /// </remarks>
 public abstract partial class JobBase(ILogger logger) : IRecurringJob
 {
+    // How long an execution waits for the previous one to release the lock; then it fails and is retried.
     private const int ConcurrencyLockTimeoutInSeconds = 600;
 
     public abstract string Id { get; }

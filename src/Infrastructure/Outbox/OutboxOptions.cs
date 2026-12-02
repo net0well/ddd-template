@@ -17,9 +17,22 @@ public sealed class OutboxOptions
     [Range(1, 1_000)]
     public int BatchSize { get; init; } = 50;
 
-    /// <summary>After this many failed attempts a message stops being retried (dead letter).</summary>
+    /// <summary>
+    /// After this many failed attempts a message stops being retried (dead letter). The wait between attempts doubles
+    /// from 2 s up to 5 minutes, so the default (10) keeps retrying for about 13 minutes: a short outage of a
+    /// downstream service does not turn every message into a dead letter.
+    /// </summary>
     [Range(1, 100)]
-    public int MaxAttempts { get; init; } = 5;
+    public int MaxAttempts { get; init; } = 10;
+
+    /// <summary>
+    /// How long a message of an unknown event type keeps being retried (every minute, without counting attempts)
+    /// before it becomes a dead letter. During a rolling deploy an instance still on the previous version does not know
+    /// the events added by the new one and leaves their messages to the instances that do: keep it longer than a
+    /// deploy. 0 makes such a message a dead letter at once.
+    /// </summary>
+    [Range(0, 10_080)]
+    public int UnknownEventTypeGracePeriodInMinutes { get; init; } = 60;
 
     /// <summary>Processed messages older than this are deleted.</summary>
     [Range(1, 365)]

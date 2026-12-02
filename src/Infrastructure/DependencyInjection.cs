@@ -50,11 +50,17 @@ public static class DependencyInjection
     /// string, Redis is the second level shared by every instance and the backplane: a change on one instance evicts
     /// the copy every other instance keeps in memory. Without one, each instance caches in memory only.
     /// </summary>
+    /// <remarks>
+    /// The cache is named after the service (<see cref="ServiceIdentity.GetServiceName"/>): the name prefixes its keys
+    /// and names its backplane channel, so services sharing a Redis neither read each other's entries nor evict each
+    /// other's copies, while the instances of one service share both.
+    /// </remarks>
     private static IServiceCollection AddCaching(this IServiceCollection services, IConfiguration configuration)
     {
         string? redis = configuration.GetConnectionString(CacheConnectionStringName);
 
-        IFusionCacheBuilder cache = services.AddFusionCache()
+        IFusionCacheBuilder cache = services.AddFusionCache(configuration.GetServiceName())
+            .WithCacheKeyPrefixByCacheName()
             .WithOptions(options =>
             {
                 // While Redis is failing, skip it for a few seconds instead of paying for the failure on every call;
@@ -90,8 +96,13 @@ public static class DependencyInjection
                     }),
                     serviceProvider.GetRequiredService<ILogger<RedisBackplane>>()));
 
+            // Redis can only degrade the service, so its check must never hold a readiness probe either.
             services.AddHealthChecks()
-                .AddCheck<RedisHealthCheck>("redis", failureStatus: HealthStatus.Degraded, tags: [HealthCheckReadyTag]);
+                .AddCheck<RedisHealthCheck>(
+                    "redis",
+                    failureStatus: HealthStatus.Degraded,
+                    tags: [HealthCheckReadyTag],
+                    timeout: TimeSpan.FromSeconds(1));
         }
 
         cache.AsHybridCache();
@@ -141,10 +152,20 @@ public static class DependencyInjection
 
     private static IServiceCollection AddHealthChecks(this IServiceCollection services, IConfiguration configuration)
     {
+        // Bounded, so that a database that does not answer fails the probe within seconds instead of holding it for the
+        // driver's timeouts: past its limit a check reports its failure status (Unhealthy; Degraded for the outbox).
         services
             .AddHealthChecks()
-            .AddNpgSql(configuration.GetConnectionString("Database")!, name: "postgres", tags: [HealthCheckReadyTag])
-            .AddCheck<OutboxHealthCheck>("outbox", failureStatus: HealthStatus.Degraded, tags: [HealthCheckReadyTag]);
+            .AddNpgSql(
+                configuration.GetConnectionString("Database")!,
+                name: "postgres",
+                tags: [HealthCheckReadyTag],
+                timeout: TimeSpan.FromSeconds(3))
+            .AddCheck<OutboxHealthCheck>(
+                "outbox",
+                failureStatus: HealthStatus.Degraded,
+                tags: [HealthCheckReadyTag],
+                timeout: TimeSpan.FromSeconds(3));
 
         return services;
     }
@@ -168,7 +189,7 @@ public static class DependencyInjection
             {
                 JwtOptions jwt = jwtOptions.Value;
 
-                // Keep JWT claim names ("sub", "email") instead of the legacy WS-* mapping.
+                // Keep JWT claim names ("sub") instead of the legacy WS-* mapping.
                 bearer.MapInboundClaims = false;
                 bearer.TokenValidationParameters = new TokenValidationParameters
                 {
@@ -181,7 +202,7 @@ public static class DependencyInjection
                     IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwt.Secret)),
                     ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
                     NameClaimType = JwtRegisteredClaimNames.Sub,
-                    ClockSkew = TimeSpan.Zero
+                    ClockSkew = TimeSpan.FromSeconds(jwt.ClockSkewInSeconds)
                 };
             });
 

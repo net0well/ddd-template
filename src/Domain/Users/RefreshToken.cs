@@ -3,8 +3,8 @@ using SharedKernel.Primitives;
 namespace Domain.Users;
 
 /// <summary>
-/// Refresh token of a user. Only its hash is stored, and it is rotated on every use: a revoked token
-/// presented again means it was stolen.
+/// Refresh token of a user. Only its hash is stored, and it is rotated on every use: a rotated token
+/// presented again means it was stolen. A token revoked by a logout is merely invalid.
 /// </summary>
 public sealed class RefreshToken : AggregateRoot
 {
@@ -27,6 +27,9 @@ public sealed class RefreshToken : AggregateRoot
     public Guid? ReplacedByTokenId { get; private set; }
 
     public bool IsRevoked => RevokedOnUtc.HasValue;
+
+    /// <summary>Replaced by a rotation, as opposed to revoked by a logout or by reuse detection.</summary>
+    public bool WasRotated => ReplacedByTokenId.HasValue;
 
     public static RefreshToken Issue(Guid userId, string tokenHash, DateTime utcNow, TimeSpan lifetime)
     {
@@ -56,7 +59,7 @@ public sealed class RefreshToken : AggregateRoot
     /// concurrent refresh of the same client (another tab) than a stolen token. Revocations do not count.
     /// </summary>
     public bool WasRotatedWithin(TimeSpan gracePeriod, DateTime utcNow) =>
-        ReplacedByTokenId.HasValue && RevokedOnUtc.HasValue && utcNow - RevokedOnUtc.Value <= gracePeriod;
+        WasRotated && RevokedOnUtc.HasValue && utcNow - RevokedOnUtc.Value <= gracePeriod;
 
     /// <summary>
     /// Revokes this token and returns its replacement. The caller must check <see cref="IsActive"/> first.

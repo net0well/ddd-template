@@ -51,6 +51,18 @@ public static class EndpointExtensions
             .AddEndpointFilter<IdempotencyFilter>()
             .WithMetadata(new IdempotentEndpointMetadata());
 
+    /// <summary>
+    /// <c>Cache-Control: no-store</c> on the responses, for endpoints that return credentials (tokens): no browser or
+    /// proxy cache may keep a copy.
+    /// </summary>
+    public static RouteHandlerBuilder WithNoStore(this RouteHandlerBuilder builder) =>
+        builder.AddEndpointFilter(static (context, next) =>
+        {
+            context.HttpContext.Response.Headers.CacheControl = "no-store";
+
+            return next(context);
+        });
+
     /// <summary>Documents the success response (envelope with <typeparamref name="TData"/> in <c>data</c>).</summary>
     public static RouteHandlerBuilder ProducesCommandResult<TData>(
         this RouteHandlerBuilder builder,

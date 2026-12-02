@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Application.Abstractions.Diagnostics;
 using Infrastructure.Outbox;
 using Jobs;
@@ -12,6 +13,17 @@ namespace Web.Api.Extensions;
 
 internal static class OpenTelemetryExtensions
 {
+    /// <summary>
+    /// The version of the build (<c>service.version</c>): the entry assembly's informational version, e.g.
+    /// <c>1.0.0+5f3c2a1</c>, if it has one.
+    /// </summary>
+    internal static string? ServiceVersion { get; } =
+        Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+    /// <summary>
+    /// Traces and metrics, under <paramref name="serviceName"/> — the name of the logs and of the cache too — and
+    /// <see cref="ServiceVersion"/>.
+    /// </summary>
     internal static IServiceCollection AddObservability(
         this IServiceCollection services,
         IConfiguration configuration,
@@ -21,7 +33,7 @@ internal static class OpenTelemetryExtensions
         ParentBasedSampler sampler = CreateSampler(configuration);
 
         services.AddOpenTelemetry()
-            .ConfigureResource(resource => resource.AddService(serviceName))
+            .ConfigureResource(resource => resource.AddService(serviceName, serviceVersion: ServiceVersion))
             .WithTracing(tracing => tracing
                 .SetSampler(sampler)
                 .AddSource(

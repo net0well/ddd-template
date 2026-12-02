@@ -92,4 +92,23 @@ public sealed class TodoQueryHandlerTests : BaseHandlerTest
             Arg.Is<TodoItemSearchCriteria>(c => c.SortBy == expectedField && c.SortDescending == expectedDescending),
             Arg.Any<CancellationToken>());
     }
+
+    [Theory]
+    [InlineData("7")]
+    [InlineData("description,dueDate")]
+    public async Task Get_Should_ListNewestFirst_WhenTheSortColumnIsNotTheNameOfAField(string sortColumn)
+    {
+        // Arrange
+        _todoItems.SearchAsync(Arg.Any<TodoItemSearchCriteria>(), Arg.Any<CancellationToken>())
+            .Returns(new PagedList<TodoItem>([], 1, 10, 0));
+        var handler = new GetTodosQueryHandler(_todoItems, UserContext);
+
+        // Act
+        await handler.Handle(new GetTodosQuery(null, sortColumn, null, 1, 10), TestContext.Current.CancellationToken);
+
+        // Assert
+        await _todoItems.Received(1).SearchAsync(
+            Arg.Is<TodoItemSearchCriteria>(c => c.SortBy == TodoItemSortField.CreatedAt && c.SortDescending),
+            Arg.Any<CancellationToken>());
+    }
 }

@@ -1,7 +1,12 @@
 using System.Reflection;
+using Application.Abstractions.BackgroundJobs;
 using Hangfire;
 using Jobs.Abstractions;
+using NetArchTest.Rules;
+using SharedKernel.Events;
 using Shouldly;
+
+using TestResult = NetArchTest.Rules.TestResult;
 
 namespace ArchitectureTests.Conventions;
 
@@ -38,5 +43,24 @@ public class JobConventionTests : BaseTest
             .Select(type => type.Name)];
 
         withoutRetryPolicy.ShouldBeEmpty();
+    }
+
+    // Hangfire stores a job through its own connection, outside the transaction of the use case: enqueued by a command
+    // handler, a job could run for a change that is then rolled back, or be lost if the process stops right after the
+    // commit. A domain event handler enqueues it instead, once the outbox delivers the event saved with the change.
+    [Fact]
+    public void JobScheduler_Should_OnlyBeUsedByDomainEventHandlers()
+    {
+        PredicateList otherTypes = Types.InAssembly(ApplicationAssembly)
+            .That()
+            .DoNotImplementInterface(typeof(IDomainEventHandler<>));
+
+        TestResult result = otherTypes
+            .ShouldNot()
+            .HaveDependencyOn(typeof(IJobScheduler).FullName!)
+            .GetResult();
+
+        otherTypes.GetTypes().ShouldNotBeEmpty();
+        result.IsSuccessful.ShouldBeTrue($"Offending types: {string.Join(", ", result.FailingTypeNames ?? [])}");
     }
 }

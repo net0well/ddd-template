@@ -19,16 +19,16 @@ internal static class LoggingExtensions
 
     /// <summary>
     /// Serilog: levels and extra sinks from the <c>Serilog</c> config section; console as readable text in
-    /// Development and as JSON elsewhere; OTLP export when <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> is set.
+    /// Development and as JSON elsewhere; OTLP export when <c>OTEL_EXPORTER_OTLP_ENDPOINT</c> is set. Logs carry
+    /// <paramref name="serviceName"/>, the name of the traces and metrics too.
     /// </summary>
     /// <remarks>
     /// The console is written from a background queue: writing to the console is synchronous and serialized, so under
     /// load requests would wait for it. If the queue fills up (10,000 events), new events are dropped rather than
     /// making requests wait. The OTLP sink already sends in batches. The queue is flushed when the host stops.
     /// </remarks>
-    internal static WebApplicationBuilder AddSerilogLogging(this WebApplicationBuilder builder)
+    internal static WebApplicationBuilder AddSerilogLogging(this WebApplicationBuilder builder, string serviceName)
     {
-        string serviceName = builder.Environment.ApplicationName;
         bool isDevelopment = builder.Environment.IsDevelopment();
         bool exportToOtlp = !string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]);
 
@@ -55,9 +55,16 @@ internal static class LoggingExtensions
 
             if (exportToOtlp)
             {
-                // Endpoint, protocol and headers come from the standard OTEL_EXPORTER_OTLP_* variables.
-                logger.WriteTo.OpenTelemetry(options =>
-                    options.ResourceAttributes = new Dictionary<string, object> { ["service.name"] = serviceName });
+                // Endpoint, protocol and headers come from the standard OTEL_EXPORTER_OTLP_* variables. The resource
+                // is the one of the traces, so a request's logs and spans are found under the same service.
+                var resource = new Dictionary<string, object> { ["service.name"] = serviceName };
+
+                if (OpenTelemetryExtensions.ServiceVersion is { } version)
+                {
+                    resource["service.version"] = version;
+                }
+
+                logger.WriteTo.OpenTelemetry(options => options.ResourceAttributes = resource);
             }
         });
 

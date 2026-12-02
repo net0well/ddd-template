@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Application.Abstractions.Data;
 using Application.Abstractions.Decorators;
 using Application.Abstractions.Diagnostics;
 using Application.Abstractions.Messaging;
@@ -91,6 +92,26 @@ public sealed class InstrumentationDecoratorTests : IDisposable
 
         _activities.ShouldHaveSingleItem().Status.ShouldBe(ActivityStatusCode.Error);
         _measurements.ShouldHaveSingleItem().Tags["request.outcome"].ShouldBe("exception");
+    }
+
+    [Fact]
+    public async Task Instrumentation_Should_RecordAConflict_AsRejected_WithoutAnError()
+    {
+        // Arrange: another request changed the same data first, an expected 409 ("reload and try again")
+        var logger = new StateCapturingLogger();
+        _innerHandler.Handle(Arg.Any<InstrumentedCommand>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<CommandResult>(
+                new DataConflictException("Alterado por outra requisição.", new InvalidOperationException())));
+
+        // Act & Assert: rethrown untouched, for the caller to answer 409
+        await Should.ThrowAsync<DataConflictException>(
+            () => CreateDecorator(logger).Handle(new InstrumentedCommand(), TestContext.Current.CancellationToken));
+
+        Activity activity = _activities.ShouldHaveSingleItem();
+        activity.Status.ShouldBe(ActivityStatusCode.Unset);
+        activity.GetTagItem("request.outcome").ShouldBe("rejected");
+        _measurements.ShouldHaveSingleItem().Tags["request.outcome"].ShouldBe("rejected");
+        logger.Entries.ShouldBeEmpty(); // logged once, by whoever answers it (the API's exception handler: 409)
     }
 
     [Fact]

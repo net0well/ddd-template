@@ -19,13 +19,13 @@ public static class DependencyInjection
     public static IServiceCollection AddApplication(this IServiceCollection services)
     {
         services.Scan(scan => scan.FromAssembliesOf(typeof(DependencyInjection))
-            .AddClasses(classes => classes.AssignableTo(typeof(IQueryHandler<,>)), publicOnly: false)
+            .AddClasses(classes => classes.AssignableTo(typeof(IQueryHandler<,>)).Where(IsNotOpenGeneric), publicOnly: false)
                 .AsImplementedInterfaces()
                 .WithScopedLifetime()
-            .AddClasses(classes => classes.AssignableTo(typeof(ICommandHandler<>)), publicOnly: false)
+            .AddClasses(classes => classes.AssignableTo(typeof(ICommandHandler<>)).Where(IsNotOpenGeneric), publicOnly: false)
                 .AsImplementedInterfaces()
                 .WithScopedLifetime()
-            .AddClasses(classes => classes.AssignableTo(typeof(ICommandHandler<,>)), publicOnly: false)
+            .AddClasses(classes => classes.AssignableTo(typeof(ICommandHandler<,>)).Where(IsNotOpenGeneric), publicOnly: false)
                 .AsImplementedInterfaces()
                 .WithScopedLifetime());
 
@@ -61,4 +61,9 @@ public static class DependencyInjection
 
         return services;
     }
+
+    // The decorators implement the handler interfaces as open generics. Scanned as handlers, they would be registered
+    // for every command and query: one command would get four handlers, and one without a handler would get a
+    // circular dependency instead of a missing service.
+    private static bool IsNotOpenGeneric(Type type) => !type.IsGenericTypeDefinition;
 }

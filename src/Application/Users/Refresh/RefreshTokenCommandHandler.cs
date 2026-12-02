@@ -34,7 +34,7 @@ internal sealed partial class RefreshTokenCommandHandler(
             return CommandResult.Fail<AccessTokensResponse>(UserErrors.RefreshTokenConflict);
         }
 
-        if (current.IsRevoked)
+        if (current.WasRotated)
         {
             // A rotated token used again was stolen: end every session of the user.
             await RevokeAllSessionsAsync(current.UserId, utcNow, cancellationToken);
@@ -42,8 +42,10 @@ internal sealed partial class RefreshTokenCommandHandler(
             return CommandResult.Fail<AccessTokensResponse>(UserErrors.InvalidRefreshToken);
         }
 
-        if (current.IsExpired(utcNow))
+        if (!current.IsActive(utcNow))
         {
+            // Revoked by a logout (or by reuse detection) or expired: the client logs in again. Not a theft, so the
+            // sessions opened since then stay.
             return CommandResult.Fail<AccessTokensResponse>(UserErrors.InvalidRefreshToken);
         }
 

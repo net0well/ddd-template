@@ -8,7 +8,11 @@ internal sealed class OutboxMessage
 {
     public Guid Id { get; init; }
 
-    /// <summary>Full name of the event type, resolved by <see cref="DomainEventSerializer"/>.</summary>
+    /// <summary>
+    /// Stable name of the event (its <see cref="SharedKernel.Events.DomainEventNameAttribute"/>), resolved by
+    /// <see cref="DomainEventSerializer"/>. Messages written before the event had a name hold its full type name, which
+    /// still resolves.
+    /// </summary>
     public string Type { get; init; } = string.Empty;
 
     public string Content { get; init; } = string.Empty;

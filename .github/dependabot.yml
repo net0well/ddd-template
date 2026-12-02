@@ -4,3 +4,15 @@ updates:
     directory: "/"
     schedule:
       interval: "daily"
+
+  # Base images of src/Web.Api/Dockerfile (aspnet and sdk).
+  - package-ecosystem: "docker"
+    directory: "/src/Web.Api"
+    schedule:
+      interval: "weekly"
+
+  # Actions used by the workflows in .github/workflows.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

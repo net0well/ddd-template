@@ -69,6 +69,19 @@ public sealed class TodoValidatorsTests
         result.IsValid.ShouldBeFalse();
     }
 
+    // Enum parsing would also take a number ("7") or a list of names ("description,dueDate" is Priority).
+    [Theory]
+    [InlineData("7")]
+    [InlineData("-1")]
+    [InlineData("description,dueDate")]
+    public void GetValidator_Should_RejectASortColumn_WhenItIsNotTheNameOfAField(string sortColumn)
+    {
+        TestValidationResult<GetTodosQuery> result =
+            _getValidator.TestValidate(new GetTodosQuery(null, sortColumn, null, 1, 10));
+
+        result.ShouldHaveValidationErrorFor(q => q.SortColumn);
+    }
+
     [Fact]
     public void GetValidator_Should_AcceptSortColumnsCaseInsensitively()
     {

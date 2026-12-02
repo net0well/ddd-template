@@ -43,7 +43,7 @@ public sealed class JobRetryTests(IntegrationTestWebAppFactory factory) : BaseIn
     {
         // Act
         string jobId = Factory.Services.GetRequiredService<IJobScheduler>()
-            .Schedule(new SendWelcomeEmailCommand(Guid.CreateVersion7(), UniqueEmail()), TimeSpan.FromHours(1));
+            .Schedule(new SendWelcomeEmailCommand(Guid.CreateVersion7()), TimeSpan.FromHours(1));
 
         // Assert
         using IStorageConnection connection = Factory.Services.GetRequiredService<JobStorage>().GetConnection();

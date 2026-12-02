@@ -11,7 +11,7 @@ namespace Web.Api.Middleware;
 /// </summary>
 public sealed class RequestContextLoggingMiddleware(RequestDelegate next)
 {
-    private const string CorrelationIdHeaderName = "Correlation-Id";
+    public const string CorrelationIdHeaderName = "Correlation-Id";
     private const int MaxCorrelationIdLength = 64;
 
     public async Task InvokeAsync(HttpContext context)

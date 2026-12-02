@@ -37,14 +37,7 @@ public static class DependencyInjection
                 .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
                 .UseSimpleAssemblyNameTypeSerializer()
                 .UseRecommendedSerializerSettings()
-                .UsePostgreSqlStorage(
-                    storage => storage.UseNpgsqlConnection(connectionString),
-                    new PostgreSqlStorageOptions
-                    {
-                        SchemaName = options.Schema,
-                        PrepareSchemaIfNecessary = options.PrepareSchemaIfNecessary,
-                        QueuePollInterval = TimeSpan.FromSeconds(options.Server.QueuePollIntervalInSeconds)
-                    })
+                .UsePostgreSqlStorage(storage => storage.UseNpgsqlConnection(connectionString), CreateStorageOptions(options))
                 .UseFilter(new JobObservabilityFilter(serviceProvider.GetRequiredService<ILoggerFactory>()));
         });
 
@@ -62,6 +55,11 @@ public static class DependencyInjection
             services.AddHostedService<RecurringJobsSynchronizer>();
         }
 
+        // The dashboard checks an antiforgery token on every POST only when IAntiforgery is registered. Without it, a
+        // form on another site could run dashboard actions (delete, requeue…) with the Basic credentials the browser
+        // resends by itself. Its pages carry the token and its script sends it back.
+        services.AddAntiforgery();
+
         services.Scan(scan => scan.FromAssembliesOf(typeof(DependencyInjection))
             .AddClasses(classes => classes.AssignableTo<IRecurringJob>(), publicOnly: false)
             .AsSelfWithInterfaces(type => type == typeof(IRecurringJob))
@@ -71,6 +69,23 @@ public static class DependencyInjection
 
         return services;
     }
+
+    internal static PostgreSqlStorageOptions CreateStorageOptions(JobsOptions options) => new()
+    {
+        SchemaName = options.Schema,
+        PrepareSchemaIfNecessary = options.PrepareSchemaIfNecessary,
+        QueuePollInterval = TimeSpan.FromSeconds(options.Server.QueuePollIntervalInSeconds),
+
+        // A fetched job stays invisible to the other workers while its worker refreshes it (every minute, a fifth of
+        // the timeout), however long it runs; the job of a crashed worker is fetched again 5 minutes later. The
+        // default, 30 minutes and not sliding, hands a job that runs longer to a second worker.
+        UseSlidingInvisibilityTimeout = true,
+        InvisibilityTimeout = TimeSpan.FromMinutes(5),
+
+        // A lock held longer than this is taken to be abandoned by a crashed process, and the next one to ask for it
+        // takes it over. The library's default, stated because JobBase's no-overlap guarantee depends on it.
+        DistributedLockTimeout = TimeSpan.FromMinutes(10)
+    };
 
     /// <summary>Maps the Hangfire dashboard (Basic auth) when <c>Jobs:Dashboard:Enabled</c> is true.</summary>
     public static IEndpointRouteBuilder MapJobsDashboard(this IEndpointRouteBuilder endpoints)

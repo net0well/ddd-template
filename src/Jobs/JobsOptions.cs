@@ -38,7 +38,11 @@ public sealed class JobsServerOptions
 
 public sealed class JobsDashboardOptions
 {
-    public bool Enabled { get; init; } = true;
+    /// <summary>
+    /// Off unless turned on: <c>appsettings.Development.json</c> enables it; elsewhere set it to true, with the
+    /// credentials, only where the dashboard is needed.
+    /// </summary>
+    public bool Enabled { get; init; }
 
     public string Path { get; init; } = "/hangfire";
 

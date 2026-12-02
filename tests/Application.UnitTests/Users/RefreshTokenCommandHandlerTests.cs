@@ -60,21 +60,23 @@ public sealed class RefreshTokenCommandHandlerTests : BaseHandlerTest
     }
 
     [Fact]
-    public async Task Handle_Should_RevokeEverySession_WhenARevokedTokenIsReused()
+    public async Task Handle_Should_ReturnInvalid_AndKeepTheOtherSessions_WhenTheTokenWasRevokedByALogout()
     {
-        // Arrange
-        RefreshToken reused = StoredToken("stolen-token", issuedAt: UtcNow.AddHours(-1));
-        reused.Revoke(UtcNow.AddMinutes(-30));
-        var otherSession = RefreshToken.Issue(reused.UserId, "other", UtcNow.AddMinutes(-10), Lifetime);
-        _refreshTokens.GetActiveByUserIdAsync(reused.UserId, UtcNow, Arg.Any<CancellationToken>()).Returns([otherSession]);
+        // Arrange: this device logged out (every token revoked), then the user logged in again on another one
+        RefreshToken loggedOut = StoredToken("logged-out-token", issuedAt: UtcNow.AddHours(-1));
+        loggedOut.Revoke(UtcNow.AddMinutes(-30));
+        var newSession = RefreshToken.Issue(loggedOut.UserId, "new-session", UtcNow.AddMinutes(-10), Lifetime);
+        _refreshTokens.GetActiveByUserIdAsync(loggedOut.UserId, Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([newSession]);
 
         // Act
-        CommandResult<AccessTokensResponse> result = await _handler.Handle(new RefreshTokenCommand("stolen-token"), CancellationToken.None);
+        CommandResult<AccessTokensResponse> result = await _handler.Handle(
+            new RefreshTokenCommand("logged-out-token"),
+            TestContext.Current.CancellationToken);
 
         // Assert
         result.Notifications.ShouldHaveSingleItem().ShouldBe(UserErrors.InvalidRefreshToken);
-        otherSession.IsRevoked.ShouldBeTrue();
-        await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
+        newSession.IsRevoked.ShouldBeFalse();
+        await UnitOfWork.DidNotReceive().SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]
@@ -100,15 +102,21 @@ public sealed class RefreshTokenCommandHandlerTests : BaseHandlerTest
         RefreshToken rotated = StoredToken("old-token", issuedAt: UtcNow.AddHours(-1));
         rotated.Rotate("hash-of-successor", UtcNow.AddSeconds(-5), Lifetime);
         var successor = RefreshToken.Issue(rotated.UserId, "hash-of-successor", UtcNow.AddSeconds(-5), Lifetime);
-        _refreshTokens.GetActiveByUserIdAsync(rotated.UserId, Arg.Any<DateTime>(), Arg.Any<CancellationToken>()).Returns([successor]);
+        var otherDevice = RefreshToken.Issue(rotated.UserId, "other-device", UtcNow.AddMinutes(-10), Lifetime);
+        _refreshTokens.GetActiveByUserIdAsync(rotated.UserId, Arg.Any<DateTime>(), Arg.Any<CancellationToken>())
+            .Returns([successor, otherDevice]);
         Clock.Advance(GracePeriod);
 
         // Act
-        CommandResult<AccessTokensResponse> result = await _handler.Handle(new RefreshTokenCommand("old-token"), CancellationToken.None);
+        CommandResult<AccessTokensResponse> result = await _handler.Handle(
+            new RefreshTokenCommand("old-token"),
+            TestContext.Current.CancellationToken);
 
         // Assert
         result.Notifications.ShouldHaveSingleItem().ShouldBe(UserErrors.InvalidRefreshToken);
         successor.IsRevoked.ShouldBeTrue();
+        otherDevice.IsRevoked.ShouldBeTrue();
+        await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
     [Fact]

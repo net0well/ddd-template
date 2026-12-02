@@ -13,7 +13,7 @@ internal sealed class GetTodosQueryValidator : AbstractValidator<GetTodosQuery>
         RuleFor(q => q.PageSize).InclusiveBetween(1, MaxPageSize);
         RuleFor(q => q.Search).MaximumLength(TodoItem.DescriptionMaxLength);
         RuleFor(q => q.SortColumn)
-            .Must(column => Enum.TryParse<TodoItemSortField>(column, ignoreCase: true, out _))
+            .Must(column => SortColumn.TryParse(column, out _))
             .When(q => !string.IsNullOrWhiteSpace(q.SortColumn))
             .WithMessage($"Ordene por um destes campos: {string.Join(", ", Enum.GetNames<TodoItemSortField>())}.");
         RuleFor(q => q.SortOrder)

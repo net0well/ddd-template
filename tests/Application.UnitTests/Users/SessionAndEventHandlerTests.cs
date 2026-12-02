@@ -39,12 +39,12 @@ public sealed class SessionAndEventHandlerTests : BaseHandlerTest
         // Arrange
         IJobScheduler jobScheduler = Substitute.For<IJobScheduler>();
         var handler = new UserRegisteredDomainEventHandler(jobScheduler);
-        var domainEvent = new UserRegisteredDomainEvent(Guid.CreateVersion7(), "john@example.com");
+        var domainEvent = new UserRegisteredDomainEvent(Guid.CreateVersion7());
 
         // Act
         await handler.Handle(domainEvent, CancellationToken.None);
 
-        // Assert
-        jobScheduler.Received(1).Enqueue(new SendWelcomeEmailCommand(domainEvent.UserId, domainEvent.Email));
+        // Assert: only the id, since Hangfire stores and shows the arguments of its jobs
+        jobScheduler.Received(1).Enqueue(new SendWelcomeEmailCommand(domainEvent.UserId));
     }
 }

@@ -81,6 +81,22 @@ public sealed class RefreshTokenTests
         token.WasRotatedWithin(TimeSpan.FromMinutes(1), UtcNow).ShouldBeFalse();
     }
 
+    // Only a rotated token presented again is taken for a stolen one; a logout revokes without rotating.
+    [Fact]
+    public void WasRotated_Should_BeTrue_OnlyForARotatedToken()
+    {
+        // Arrange
+        var rotated = RefreshToken.Issue(UserId, "rotated", UtcNow, Lifetime);
+        rotated.Rotate("new-hash", UtcNow, Lifetime);
+        var revoked = RefreshToken.Issue(UserId, "revoked", UtcNow, Lifetime);
+        revoked.Revoke(UtcNow);
+
+        // Act & Assert
+        rotated.WasRotated.ShouldBeTrue();
+        revoked.WasRotated.ShouldBeFalse();
+        RefreshToken.Issue(UserId, "active", UtcNow, Lifetime).WasRotated.ShouldBeFalse();
+    }
+
     [Fact]
     public void Revoke_Should_KeepTheFirstRevocationDate()
     {

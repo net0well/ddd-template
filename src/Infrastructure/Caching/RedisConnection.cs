@@ -8,6 +8,8 @@ namespace Infrastructure.Caching;
 /// </summary>
 internal sealed class RedisConnection : IAsyncDisposable
 {
+    private const int CommandTimeoutInMilliseconds = 1000;
+
     private readonly Lazy<Task<IConnectionMultiplexer>> _connection;
 
     public RedisConnection(string connectionString)
@@ -18,6 +20,16 @@ internal sealed class RedisConnection : IAsyncDisposable
         // at once instead of queuing it, so the cache falls back to memory without making requests wait.
         options.AbortOnConnectFail = false;
         options.BacklogPolicy = BacklogPolicy.FailFast;
+
+        // FusionCache abandons a slow read (DistributedCacheHardTimeout) but awaits a write or a remove for as long as
+        // the client waits for the answer: 5 s by default, when Redis is connected but not answering. 1 s instead,
+        // which the client checks on its 1 s heartbeat, so a command gives up 1 to 2 s after it was sent. A timeout
+        // set in the connection string wins: asyncTimeout, or syncTimeout, which asyncTimeout defaults to.
+        if (!SetsCommandTimeout(connectionString))
+        {
+            options.SyncTimeout = CommandTimeoutInMilliseconds;
+            options.AsyncTimeout = CommandTimeoutInMilliseconds;
+        }
 
         _connection = new Lazy<Task<IConnectionMultiplexer>>(() => ConnectAsync(options));
     }
@@ -84,4 +96,15 @@ internal sealed class RedisConnection : IAsyncDisposable
 
     private static async Task<IConnectionMultiplexer> ConnectAsync(ConfigurationOptions options) =>
         await ConnectionMultiplexer.ConnectAsync(options);
+
+    // Read the way StackExchange.Redis reads it: comma-separated options, "key=value", keys in any case.
+    private static bool SetsCommandTimeout(string connectionString) =>
+        connectionString.Split(',').Any(option =>
+        {
+            int separator = option.IndexOf('=', StringComparison.Ordinal);
+            string key = separator > 0 ? option[..separator].Trim() : string.Empty;
+
+            return key.Equals("asyncTimeout", StringComparison.OrdinalIgnoreCase) ||
+                   key.Equals("syncTimeout", StringComparison.OrdinalIgnoreCase);
+        });
 }
