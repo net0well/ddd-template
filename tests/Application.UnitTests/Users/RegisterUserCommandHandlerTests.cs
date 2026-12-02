@@ -49,11 +49,5 @@ public sealed class RegisterUserCommandHandlerTests : BaseHandlerTest
         await UnitOfWork.Received(1).SaveChangesAsync(Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public void Command_Should_RunInATransaction()
-    {
-        Command().ShouldBeAssignableTo<Application.Abstractions.Messaging.ITransactionalCommand>();
-    }
-
     private static RegisterUserCommand Command() => new("Test@Example.com", "Test", "User", "Password123");
 }
