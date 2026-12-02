@@ -55,7 +55,8 @@ so clients act on the HTTP status code; the notification's key and type describe
 ```
 
 `traceId` is the W3C trace id of the request: the `trace_id` of all its logs in Loki and of its trace in Tempo
-(see [Observability](#observability)). Saving an aggregate that is not valid throws, as a safety net.
+(see [Observability](#observability)). Saving an aggregate that is not valid throws, as a safety net, whichever
+`SaveChanges` overload is called.
 
 Messages are in Portuguese (pt-BR): the domain's error catalogs and FluentValidation, whose culture is set once in
 `Application.DependencyInjection.ValidationCulture`. Change that constant to switch the validation language.
@@ -78,6 +79,11 @@ aggregate and both save, the second one fails instead of silently overwriting th
 does, for the password-hash upgrade, so concurrent logins never fail because of it. After a conflict, do not save
 again in the same request: the failed changes and their domain events are still tracked and would go with it.
 
+### Dates
+
+Dates travel as ISO 8601 and are stored as UTC instants (`timestamptz`): a `dueDate` sent with an offset
+(`2030-12-24T10:00:00-03:00`) is stored at that instant (13:00 UTC); one without an offset is taken as UTC.
+
 ### Repositories and unit of work
 
 One repository per aggregate root — `ITodoItemsRepository`, `IUsersRepository`, `IRefreshTokensRepository` —
@@ -93,7 +99,7 @@ its aggregate need. Commands and queries use the same repositories.
   and only commands have it — a query never commits. One `SaveChangesAsync` is already atomic: mark a command
   `ITransactionalCommand` only when it saves more than once, so that it runs in one transaction, committed only when
   it succeeds. Its handler then holds a database connection from start to end — keep CPU-heavy or remote work
-  (password hashing, HTTP calls) out of it.
+  (password hashing, HTTP calls) out of it. No command of the template needs one.
 - **Connection retries** (`EnableRetryOnFailure`) are off, and the unit of work is not written for them: a retry
   would replay the use case on the same `DbContext`, with the failed attempt's changes still tracked.
 
@@ -117,11 +123,14 @@ lost and never published for a change that was rolled back. A background process
   to back, an empty outbox is polled every second (`Outbox:PollingIntervalInMilliseconds`). A partial index on the
   deliverable messages keeps the query cheap however large the table grows.
 - **At least once, idempotent per handler** — `outbox_message_consumers` records the handlers that succeeded; a
-  retry runs only the ones that failed. A crash in the middle of a batch can still deliver a message twice, so
-  handlers must tolerate repeats.
-- **Retries and dead letters** — a failing handler is retried with exponential backoff (2 s, 4 s, 8 s…); after
-  `Outbox:MaxAttempts` the message becomes a dead letter (`dead_lettered_on_utc`) and the queue keeps moving. Unknown
-  types or corrupted content become dead letters at once. To replay one after fixing the cause:
+  retry runs only the ones that failed. A graceful shutdown keeps what the batch completed (the message being
+  delivered stays pending, without counting an attempt), but a crash in the middle of a batch can still deliver a
+  message twice, so handlers must tolerate repeats.
+- **Retries and dead letters** — a failing handler is retried with exponential backoff (2 s, 4 s, 8 s…, at most
+  5 minutes apart); after `Outbox:MaxAttempts` (10, about 13 minutes of retries) the message becomes a dead letter
+  (`dead_lettered_on_utc`) and the queue keeps moving. Content that cannot be read back (invalid JSON, a missing
+  required value, a type System.Text.Json cannot build) becomes a dead letter at once, with the exception in `error`.
+  To replay one after fixing the cause:
 
   ```sql
   UPDATE public.outbox_messages
@@ -141,8 +150,11 @@ lost and never published for a change that was rolled back. A background process
 - **Isolated handlers** — each handler runs in its own DI scope (its own `DbContext`), so one that fails cannot leave
   tracked changes behind for the next. A failing handler never stops the processor or the host.
 
-Events are serialized as JSON: keep them small, with primitive values (ids, strings). Each event has a stable name,
-stored with the message and independent of the CLR type, so classes can be renamed or moved freely:
+Events are serialized as JSON: keep them small, with simple values — ids, strings, numbers, dates, enums; an
+architecture test refuses anything else, such as a value object — and no personal data: handlers load what they need
+by id. Reading is strict, so a property added to an existing event must be optional, with a default, for the messages
+already pending to stay deliverable. Each event has a stable name, stored with the message and independent of the CLR
+type, so classes can be renamed or moved freely:
 
 ```csharp
 [DomainEventName("todos.item-completed")]
@@ -150,10 +162,11 @@ public sealed record TodoItemCompletedDomainEvent(Guid TodoItemId) : IDomainEven
 ```
 
 Never reuse or change a name already in production (an architecture test requires the attribute and unique names).
-During a rolling deploy an instance on the old version does not know a new event: if it claims one, the message
-becomes a dead letter — replay it with the SQL above once every instance runs the new version. The same holds the
-first time a service upgrades to these names from a version that stored CLR type names: the new version reads both,
-the old one only its own. There is no ordering guarantee: events raised in the same save share a timestamp, instances
+During a rolling deploy an instance on the old version does not know a new event: if it claims one, it leaves it
+for an instance that does — retried every minute, without counting an attempt — and makes it a dead letter only once
+the message is older than `Outbox:UnknownEventTypeGracePeriodInMinutes` (60). The same holds the first time a service
+upgrades to these names from a version that stored CLR type names: the new version reads both, the old one only its
+own. There is no ordering guarantee: events raised in the same save share a timestamp, instances
 deliver batches in parallel and retries reorder them — a handler that depends on order must check the aggregate's
 current state. `Outbox:Enabled=false` stops delivery in that process (events are still written), e.g. to deliver
 from workers only.
@@ -178,8 +191,10 @@ public sealed class TodoItem : AggregateRoot, IAuditable
 
 ### Dependency injection
 
-Handlers, validators, endpoints and event handlers are discovered by convention. Any other class implements
-`IInjectScoped`, `IInjectTransient` or `IInjectSingleton` and is registered as itself and its interfaces.
+Handlers, validators, endpoints and event handlers are discovered by convention. Each command and query gets
+exactly one handler, wrapped by the pipeline decorators (applied with Scrutor's `Decorate`, never scanned as
+handlers); a test checks that chain for every one. Any other class, in any project, implements `IInjectScoped`,
+`IInjectTransient` or `IInjectSingleton` and is registered as itself and its interfaces.
 
 ### Caching
 
@@ -197,10 +212,14 @@ entry's lifetime with several.
   an expiration.
 - **Redis is optional at run time** — at startup the app waits up to 5 s for the connection, then starts without it
   if needed and keeps reconnecting in the background. No request ever waits for the connection to open; a read from
-  Redis is abandoned after 1 s and a failing Redis is skipped for 5 s (circuit breaker): requests are served from
-  memory and the database, and `/health` reports *Degraded*. FusionCache does not time-limit writes to Redis: one
-  that hangs in the middle of a command holds a write until the client's `asyncTimeout` (5 s by default — tune it in
-  the connection string, e.g. `redis:6379,asyncTimeout=1000`).
+  Redis is abandoned after 1 s, and a failing Redis is skipped for 5 s (circuit breaker): requests are served from
+  memory and the database, and `/health` reports *Degraded* (its PING gives up after 500 ms). Every Redis command —
+  writes and removals included — times out after 1 s unless the connection string sets `asyncTimeout`/`syncTimeout`;
+  the client checks timeouts once a second, so a Redis that stops answering costs a request 1–2 s at most.
+- **One cache per service** — the cache is named after the service (`OTEL_SERVICE_NAME`, or the application name):
+  the name prefixes its Redis keys and its backplane channel, so services that share a Redis never read or evict
+  each other's entries, and all instances of one service must use the same name. A new name starts an empty cache:
+  while a deploy changes it, old and new instances share neither entries nor invalidations.
 - **Factories** — use the `GetOrCreateAsync` overload with a state and a `static` lambda on hot paths, so your code
   allocates no closure per call. Concurrent misses of the same key run the factory once (stampede protection).
 
@@ -230,10 +249,16 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 `IJobScheduler.Enqueue(command)` runs a command later, through its regular decorated handler, in a Hangfire worker.
 
 - **No HTTP request** — `IUserContext.UserId` is not available to a handler run by a job: a command meant for the
-  background carries the ids it needs.
-- **Retries** — a failure that may pass (`Failure`, `Conflict`) is retried with Hangfire's backoff; invalid input, a
-  broken rule or a missing resource fails at once (`PermanentJobFailureException`), since every retry would fail the
-  same way.
+  background carries the ids it needs, and never personal data — Hangfire stores the arguments, shows them on the
+  dashboard and keeps them with failed jobs. The welcome e-mail carries the user id and loads the address; if the user
+  no longer exists it fails at once (`Users.NotFound`).
+- **Enqueue from domain event handlers** — Hangfire writes a job on its own connection, outside the unit of work's
+  transaction: enqueued from a command handler, a job could run for a change that was rolled back, or be lost if the
+  process stops right after the commit. Raise a domain event and enqueue from its handler instead, so the outbox
+  makes it reliable; an architecture test allows `IJobScheduler` only there.
+- **Retries** — a failure that may pass (`Failure`, `Conflict`) and an exception thrown by the handler are retried
+  with Hangfire's backoff; invalid input, a broken rule or a missing resource fails at once
+  (`PermanentJobFailureException`), since every retry would fail the same way.
 - **Stored by type** — the command's type and values are serialized into Hangfire's storage: renaming or reshaping a
   command breaks the jobs still queued with the old one. The same goes for recurring job ids.
 - **Schema** — Hangfire creates and upgrades its own schema (`Jobs:Schema`) on startup, which needs DDL rights. Where
@@ -244,21 +269,36 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 ## Security
 
 - **Access tokens** live 15 minutes (`Jwt:ExpirationInMinutes`): revoking a session revokes its refresh tokens, but
-  an access token already issued stays valid until it expires, so keep it short. Permissions are not in the token:
+  an access token already issued stays valid until it expires, so keep it short. They carry the user id (`sub`) and
+  a token id, no e-mail or other personal data, and are accepted with `Jwt:ClockSkewInSeconds` (30) of clock
+  difference between instances. Permissions are not in the token:
   they are read on each request from a cache that a role change evicts on every instance once the outbox delivers
   its event (about a second later). If that delivery fails, the previous permissions stay cached until they expire
   (10 minutes) — when revoking access must be immediate, also evict them in the command handler after the commit.
-- **Refresh tokens** are stored hashed, rotated on every use, and reusing a rotated token revokes the whole session.
-  The row is versioned with PostgreSQL's `xmin`: two concurrent refreshes with the same token cannot both succeed
-  (the loser gets `409 Users.RefreshTokenConflict`).
+- **Refresh tokens** are stored hashed and rotated on every use. Presenting a rotated token again — later than a
+  grace period for concurrent refreshes of the same client (`Jwt:RefreshTokenReuseGracePeriodInSeconds`, 30) — is
+  treated as theft and revokes every session of the user; a token revoked by a logout is just rejected (401). The row
+  is versioned with PostgreSQL's `xmin`: two concurrent refreshes with the same token cannot both succeed (the loser
+  gets `409 Users.RefreshTokenConflict`). Token responses are sent with `Cache-Control: no-store`.
 - **Passwords** use PBKDF2-HMAC-SHA512 stored as `v1$iterations$salt$hash`. The cost is configurable
   (`PasswordHasher:Iterations`, default 210,000 — OWASP) and changing it does not invalidate anything: a hash with a
   different cost, or in the legacy format, is upgraded on the next successful login.
 - **Behind a reverse proxy** the client IP and scheme come from `X-Forwarded-For` / `X-Forwarded-Proto`, but only
   when sent by a trusted proxy (loopback by default). Add your proxy to `ForwardedHeaders:KnownProxies` or
   `ForwardedHeaders:KnownNetworks`; otherwise every client shares the proxy's IP and its rate limit.
+- **Rate limits** — a global limit per user (per client IP when anonymous) and a stricter one for login, register
+  and refresh-token, always per client IP: an access token sent along does not open a bucket of its own. Both are
+  checked at startup (at least 1). `/health` counts against the global limit; `/health/live` never does.
 - **Rate limits are per instance** (kept in memory): with three instances a client gets up to three times the
   configured limit. For a strict global limit, enforce it at the gateway or with a distributed limiter.
+- **Request bodies** are limited to 1 MB (`Kestrel:Limits:MaxRequestBodySize`): a larger body gets `413` before the
+  endpoint reads it. Raise the limit in configuration if an endpoint needs more.
+- **Headers** — the security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`…) go on every
+  response, error responses included. CORS allows the origins in `Cors:AllowedOrigins` and exposes `Location`,
+  `Retry-After`, `Idempotent-Replayed` and `Correlation-Id` to them.
+- **Authorization is declared on every endpoint** (`.RequireAuthorization()`, `.HasPermission(...)` or
+  `.AllowAnonymous()`): there is no fallback policy, and a test fails if an endpoint declares none, so a forgotten one
+  cannot go out anonymous.
 
 ## Performance
 
@@ -279,8 +319,9 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
   Hangfire and the health check all open connections. With several instances their sum can exceed PostgreSQL's
   `max_connections` (100 by default): set `Maximum Pool Size` in the connection string to fit, or put PgBouncer in
   front of the database when scaling out.
-- **Login** is CPU-heavy by design (PBKDF2, 210,000 iterations); the authentication rate limit also bounds how much
-  CPU a client can make it spend.
+- **Login and registration** are CPU-heavy by design (PBKDF2, 210,000 iterations). Registration hashes before it
+  touches the database, so no connection is held meanwhile, and the authentication rate limit — per client IP —
+  bounds how much CPU a client can make them spend.
 
 ## Starting a new service from this template
 
@@ -351,7 +392,8 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
   job, outbox deliveries) exported over OTLP to **Tempo** and **Prometheus**. Every command and query is a span of
   its own and is measured by the `application.request.duration` histogram (tags `request.name`, `request.kind`
   — command or query — and `request.outcome`: `success`; `rejected` for expected notifications such as validation,
-  rules, not found or conflicts; `failure` when a `Failure` notification is among them; `exception`; `cancelled`
+  rules or not found, and for data conflicts (409); `failure` when a `Failure` notification is among them;
+  `exception`; `cancelled`
   when the caller gave up, which is not an error). Notifications are logged structured (`Key`, `Message`, `Type`),
   so they can be queried in Loki.
 - **Sampling** — every trace is kept by default. Under heavy traffic set `OTEL_TRACES_SAMPLER_ARG` (0–1, e.g. `0.1`)
@@ -359,9 +401,11 @@ dotnet ef migrations add {Name} --project src/Infrastructure --startup-project s
   keeps it. Metrics are not sampled, and logs keep the trace id of every request. Sampling at the start drops failed
   requests in the same proportion: to keep every failed trace, sample in the OpenTelemetry Collector (tail
   sampling) instead.
+- **Service name** — logs, traces and metrics share `service.name` and `service.version`. The name is
+  `OTEL_SERVICE_NAME`, or the application name (`Web.Api`) when it is not set: set it for every service.
 - **Finding a request** — take the `traceId` from the response and, in Grafana → Explore:
-  - Loki: `{service_name="Web.Api"} | trace_id="<traceId>"` — every log of that request, including the delivery of
-    its domain events;
+  - Loki: `{service_name="<service name>"} | trace_id="<traceId>"` — every log of that request, including the
+    delivery of its domain events;
   - Tempo: search by trace id — the request with its database calls and the `outbox <Event>` spans.
 
   Logs written during a request carry `CorrelationId` (the `Correlation-Id` request header, or the trace id), and
@@ -382,13 +426,16 @@ Optional, with defaults in `appsettings.json`:
 | Section | Settings |
 |---|---|
 | `ConnectionStrings` | `Cache` — Redis (`host:port`); empty: memory-only cache |
-| `Outbox` | `Enabled`, `PollingIntervalInMilliseconds` (1000), `BatchSize` (50), `MaxAttempts` (5), `RetentionInDays` (7), `HandlerTimeoutInSeconds` (30) |
+| `Outbox` | `Enabled`, `PollingIntervalInMilliseconds` (1000), `BatchSize` (50), `MaxAttempts` (10), `RetentionInDays` (7), `HandlerTimeoutInSeconds` (30), `UnknownEventTypeGracePeriodInMinutes` (60) |
 | `Idempotency` | `RetentionInHours` (24), `InProgressTimeoutInSeconds` (60) |
-| `Jwt` | `ExpirationInMinutes` (15), `RefreshTokenExpirationInDays` (7) |
+| `Jwt` | `ExpirationInMinutes` (15), `RefreshTokenExpirationInDays` (7), `RefreshTokenReuseGracePeriodInSeconds` (30), `ClockSkewInSeconds` (30) |
 | `Jobs` | `Schema` (`hangfire`), `PrepareSchemaIfNecessary` (true), `Server:Enabled`, `Server:WorkerCount` (5) |
 | `PasswordHasher` | `Iterations` (210000) |
 | `ForwardedHeaders` | `KnownProxies`, `KnownNetworks` (e.g. `10.0.0.0/8`), `ForwardLimit` (1) |
-| `RateLimiting` | `Global` / `Authentication`: `PermitLimit`, `WindowInSeconds` |
+| `RateLimiting` | `Global` (100 per 60 s) / `Authentication` (10 per 60 s): `PermitLimit`, `WindowInSeconds` — at least 1, checked at startup |
+| `Kestrel` | `Limits:MaxRequestBodySize` (1048576) |
+| `Cors` | `AllowedOrigins` (none) |
+| Environment | `OTEL_SERVICE_NAME` (the application name), `OTEL_EXPORTER_OTLP_ENDPOINT` (none: no export), `OTEL_TRACES_SAMPLER_ARG` (1) |
 
 The same image runs in two roles, so API and background work scale separately: `Jobs__Server__Enabled=false` and
 `Outbox__Enabled=false` give an API that only enqueues jobs and writes events; a second deployment with both on
