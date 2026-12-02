@@ -111,7 +111,7 @@ public sealed class InstrumentationDecoratorTests : IDisposable
         activity.Status.ShouldBe(ActivityStatusCode.Unset);
         activity.GetTagItem("request.outcome").ShouldBe("rejected");
         _measurements.ShouldHaveSingleItem().Tags["request.outcome"].ShouldBe("rejected");
-        logger.Entries.ShouldHaveSingleItem().Level.ShouldBe(LogLevel.Warning);
+        logger.Entries.ShouldBeEmpty(); // logged once, by whoever answers it (the API's exception handler: 409)
     }
 
     [Fact]
