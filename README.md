@@ -15,7 +15,7 @@ Dependencies point inward: `Web.Api → Infrastructure, Jobs → Application →
 | **Domain** | Aggregates with behavior and private setters, value objects (`Email`), error catalogs, domain events, repository interfaces (`I{Aggregates}Repository`, one per aggregate root), domain services (`UserRegistrationService`). |
 | **Application** | One folder per use case (command/query, handler, validator, response). Pipeline decorators: instrumentation (log, span, metric) → validation → transaction. `IUnitOfWork`, `IJobScheduler`, `IIdempotencyStore`, auth abstractions. No EF Core, Hangfire or Serilog. |
 | **Infrastructure** | EF Core + PostgreSQL (snake_case), repository implementations, `UnitOfWork`, migrations, optimistic concurrency, transactional outbox, auditing interceptor, JWT + refresh tokens, versioned password hashing, permissions, FusionCache (as `HybridCache`) with Redis, idempotency keys. |
-| **Jobs** | Hangfire: PostgreSQL storage (schema `hangfire`), server, dashboard with Basic auth, `JobBase` + auto-scheduled recurring jobs, `CommandJob<T>` behind `IJobScheduler`. |
+| **Jobs** | Hangfire: PostgreSQL storage (schema `hangfire`), server, dashboard (off outside Development unless enabled) with Basic auth and antiforgery tokens, `JobBase` + auto-scheduled recurring jobs, `CommandJob<T>` behind `IJobScheduler`. |
 | **Web.Api** | Minimal-API endpoints under `/api/v1`, Swagger, Serilog, OpenTelemetry, forwarded headers, rate limiting, idempotency, security headers, health checks, global exception handling. |
 
 ## Conventions
@@ -264,7 +264,17 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 - **Schema** — Hangfire creates and upgrades its own schema (`Jobs:Schema`) on startup, which needs DDL rights. Where
   the application's database role may not change the schema, set `Jobs:PrepareSchemaIfNecessary=false` and run one
   instance with it on (with a role that has those rights) as a deploy step. Services sharing a database each use
-  their own schema.
+  their own schema. With it on and the database down, Hangfire's own startup retries delay the start (about 45 s)
+  and the stop of the process.
+- **Recurring jobs** are scheduled in the background at startup, retried until the database answers, so the process
+  starts without it. `JobBase` keeps two runs of a job from overlapping as long as a run takes less than 10 minutes
+  (the distributed-lock timeout, after which a lock counts as abandoned): keep recurring work shorter, or split it.
+- **Long jobs** — a fetched job stays invisible to the other workers while its worker is alive (a sliding 5-minute
+  timeout), however long it runs; the job of a crashed worker runs again about 5 minutes later.
+- **Queues** — with PostgreSQL storage, workers take jobs in the alphabetical order of their queue names (`default`
+  before `maintenance`), whatever order the server lists them in: name a priority queue accordingly.
+- **Failures** — a job that fails for good is logged at Error with its `JobId`, `JobType` and trace; Hangfire logs the
+  retries itself, with the job id in the message text.
 
 ## Security
 
@@ -299,6 +309,11 @@ can neither overwrite the new holder's response nor release its claim. Keys are 
 - **Authorization is declared on every endpoint** (`.RequireAuthorization()`, `.HasPermission(...)` or
   `.AllowAnonymous()`): there is no fallback policy, and a test fails if an endpoint declares none, so a forgotten one
   cannot go out anonymous.
+- **Jobs dashboard** — off outside Development unless `Jobs:Dashboard:Enabled=true`, with `Username` and `Password`
+  (8+ characters); serve it over HTTPS. Browsers resend Basic credentials by themselves, so every dashboard action
+  also needs the antiforgery token of its page. With several instances, share the Data Protection key ring
+  (`AddDataProtection().PersistKeysTo…` and `SetApplicationName`) or route the dashboard to a single instance, or an
+  action may be refused with 403.
 
 ## Performance
 
@@ -353,7 +368,8 @@ dotnet run --project src/Web.Api                     # Swagger at http://localho
 ```
 
 Or run everything in containers with `docker compose up -d` (apply the migrations from the host as above;
-PostgreSQL is published on `localhost:5432`). The API listens on HTTP only (`http://localhost:5000`), so no
+PostgreSQL is published on `localhost:5432`). Ports are published on 127.0.0.1 only, and containers are named
+`<project>-<service>-1`: use `docker compose exec <service> …` to reach one. The API listens on HTTP only (`http://localhost:5000`), so no
 certificate is needed. For HTTPS on port 5001, export the development certificate once, set `DEV_CERT_PASSWORD` in
 `.env` and add `docker-compose.https.yml`:
 
@@ -363,15 +379,15 @@ dotnet dev-certs https --trust
 docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.https.yml up -d
 ```
 
-The observability container publishes the OTLP ports 4317/4318 on the host (only needed to export from
+The observability container publishes the OTLP ports 4317/4318 on 127.0.0.1 (only needed to export from
 `dotnet run`); if another stack already uses them, remove those two port mappings — the API container reaches the
 collector inside the compose network.
 
 | URL | What |
 |---|---|
 | `/swagger` | API documentation (Development only) |
-| `/hangfire` | Jobs dashboard — Basic auth, credentials in `Jobs:Dashboard` |
-| `/health`, `/health/live` | Readiness (database, outbox and Redis — the last two report *Degraded*, not down) and liveness |
+| `/hangfire` | Jobs dashboard — Development only unless `Jobs:Dashboard:Enabled=true`; Basic auth (`Jobs:Dashboard`), actions protected by an antiforgery token |
+| `/health`, `/health/live` | Readiness — database, outbox and Redis, each with a time limit (Redis 1 s, the others 3 s); the outbox and Redis report *Degraded*, not down; counted by the rate limiter — and liveness (no checks, never rate-limited) |
 | http://localhost:3000 | Grafana (logs, traces, metrics) — login with `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` from `.env` |
 
 New migration (generated by you, never at runtime):
@@ -418,8 +434,11 @@ or a secret store; the app refuses to start without them):
 
 - `ConnectionStrings__Database`
 - `Jwt__Secret` — a random key of 32+ characters, e.g. `openssl rand -base64 48`; never a word or passphrase: tokens
-  are signed with HMAC-SHA256, and anyone who guesses the key can mint tokens for any user. `Jwt__Issuer`, `Jwt__Audience`
-- `Jobs__Dashboard__Username`, `Jobs__Dashboard__Password` (8+ characters) — or `Jobs__Dashboard__Enabled=false`
+  are signed with HMAC-SHA256, and anyone who guesses the key can mint tokens for any user
+- `Jwt__Issuer`, `Jwt__Audience`
+
+To open the jobs dashboard outside Development, also set `Jobs__Dashboard__Enabled=true` with
+`Jobs__Dashboard__Username` and `Jobs__Dashboard__Password` (8+ characters).
 
 Optional, with defaults in `appsettings.json`:
 
@@ -429,7 +448,7 @@ Optional, with defaults in `appsettings.json`:
 | `Outbox` | `Enabled`, `PollingIntervalInMilliseconds` (1000), `BatchSize` (50), `MaxAttempts` (10), `RetentionInDays` (7), `HandlerTimeoutInSeconds` (30), `UnknownEventTypeGracePeriodInMinutes` (60) |
 | `Idempotency` | `RetentionInHours` (24), `InProgressTimeoutInSeconds` (60) |
 | `Jwt` | `ExpirationInMinutes` (15), `RefreshTokenExpirationInDays` (7), `RefreshTokenReuseGracePeriodInSeconds` (30), `ClockSkewInSeconds` (30) |
-| `Jobs` | `Schema` (`hangfire`), `PrepareSchemaIfNecessary` (true), `Server:Enabled`, `Server:WorkerCount` (5) |
+| `Jobs` | `Schema` (`hangfire`), `PrepareSchemaIfNecessary` (true), `Server:Enabled`, `Server:WorkerCount` (5), `Server:QueuePollIntervalInSeconds` (15), `Dashboard:Enabled` (false; true in Development), `Dashboard:Path` (`/hangfire`) |
 | `PasswordHasher` | `Iterations` (210000) |
 | `ForwardedHeaders` | `KnownProxies`, `KnownNetworks` (e.g. `10.0.0.0/8`), `ForwardLimit` (1) |
 | `RateLimiting` | `Global` (100 per 60 s) / `Authentication` (10 per 60 s): `PermitLimit`, `WindowInSeconds` — at least 1, checked at startup |
@@ -447,15 +466,27 @@ executes the jobs and delivers the events (it still serves HTTP, e.g. `/health`,
 dotnet test --solution CleanArchitecture.slnx    # Docker must be running (Testcontainers)
 ```
 
-- `Domain.UnitTests` — aggregates, value objects, domain services, `CommandResult`, `PagedList`.
+- `Domain.UnitTests` — aggregates, value objects (equality included), domain services, `CommandResult`, `PagedList`.
 - `Application.UnitTests` — handlers (repositories and unit of work substituted), validators, decorators.
-- `IntegrationTests` — the real API over HTTP against PostgreSQL and Redis: envelope, auth, permissions, caching
-  (including two instances sharing Redis), idempotency (replay, concurrent claims, takeover, retention), jobs and
-  their retries, unit of work and optimistic concurrency, outbox (delivery, retries, timeouts, dead letters,
-  concurrent processors, cleanup), auditing, refresh-token concurrency, password hashing, dependency-injection
-  markers. The outbox processor is off in tests; they deliver it explicitly.
-- `ArchitectureTests` — layer dependencies and conventions (handlers, validators, domain event names, jobs; one
-  non-generic repository per aggregate root; queries never use the unit of work).
+- `IntegrationTests` — the real API over HTTP against PostgreSQL and Redis:
+  - envelope, authentication (rate limits per client IP, refresh-token reuse and logout, access-token contents and
+    clock skew), permissions, authorization declared on every endpoint, security headers, CORS, the body-size limit
+    on a real Kestrel server;
+  - caching (two instances sharing Redis, a Redis that stops answering, command timeouts, the service name),
+    idempotency (replay, concurrent claims, takeover, retention);
+  - jobs (retries, permanent failures logged, the dashboard's antiforgery and opt-in, startup without the database,
+    queue priority, storage options);
+  - handler registration (one decorated handler per command and query), unit of work and optimistic concurrency,
+    outbox (delivery, retries, timeouts, dead letters, unknown and unreadable content, graceful shutdown, concurrent
+    processors, cleanup, no personal data in events or job arguments), auditing, refresh-token concurrency and purge,
+    password hashing outside any transaction, due dates sent with an offset (one collection switches the process time
+    zone and runs alone), dependency-injection markers.
+
+  The outbox processor is off in tests; they deliver it explicitly.
+- `ArchitectureTests` — layer dependencies, with the names taken from the assemblies, so the rules survive a rename
+  and fail when they select nothing (Web.Api never uses repositories or the unit of work); conventions: handlers,
+  domain events (stable names, simple payloads), jobs (`IJobScheduler` only in domain event handlers), one
+  non-generic repository per aggregate root, queries never use the unit of work.
 
 The tests use xUnit v3 on Microsoft.Testing.Platform (`global.json` selects it for `dotnet test`); each test
 project is also an executable that can be run directly. Tests pass `TestContext.Current.CancellationToken` to
